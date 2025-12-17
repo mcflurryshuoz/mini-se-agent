@@ -1,20 +1,9 @@
 from openai import OpenAI
 import json
 
-base_url = "http://claude0openai.a.pinggy.link/v1"
-
-# model = "Claude 4.5 Sonnet"
-# api_key = "msk-67260fae97f724abc513186a3ba35d6e5b61c5bfe262b58e9928c0d69aeb3ccf"
-
-# model = "gpt-5-chat"
-# api_key = "msk-d2723e336cbd44f3d4d11dae6062b81d0be3c6d67e87ed9be24b09fa8f54ab6d"
-
-# model = "/model/qwen3-235b-a22b"
-# api_key = "msk-d2bf108310cf7456d8bb676eff6361b5b974ed30cc41604f9b0c090e02caf4f2"
-
-model = "/model/DeepSeek-V3"
-# api_key = "msk-820c4e445264c1818d319a280f248ba0a5d81ec2dab03dce54deff1e16bcc7db"
-api_key = "msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449"
+model = "model_name"
+base_url = "your_base_url"
+api_key = "your_api_key"
 
 client = OpenAI(
     api_key=api_key,
