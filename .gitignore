@@ -1,9 +1,29 @@
+# Project-specific files
 patch.txt
 exit_statuses*.yaml
-preds.json
+preds*.json
 *.traj.json
-.env
 traj.json
+.env
+
+# Trajectories and results
+trajectories/
+*.pool
+strategy.pool
+trajectory_*.json
+
+# Datasets cache (HuggingFace datasets)
+datasets/
+
+# Run results and logs
+*_deepseek_*/
+swesmith_*/
+minisweagent.log
+
+# Temporary files
+*.txt.bak
+*.yaml.bak
+*.json.bak
 
 # Created by https://www.toptal.com/developers/gitignore/api/python
 # Edit at https://www.toptal.com/developers/gitignore?templates=python

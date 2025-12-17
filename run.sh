@@ -1,0 +1,1 @@
+python src/minisweagent/se/runner.py ./src/minisweagent/config/extra/se_full.yaml

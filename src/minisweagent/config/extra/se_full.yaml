@@ -1,0 +1,91 @@
+# SE (Self-Evolve) Full Pipeline Configuration
+#
+# Pipeline stages:
+# 1. Original: N parallel SWE-agent runs
+# 2. Alternative: Generate alternative strategies, run N agents  
+# 3. Crossover: Generate crossover strategies from pairs, run M agents
+# 4. Summary: Generate pool summary strategies, run agents with summary guidance
+
+# Base agent configuration to extend
+base_config: "extra/swebench"
+
+# Model configuration for operators
+model:
+  model_name: "/model/DeepSeek-V3"
+  litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
+  model_kwargs:
+    custom_llm_provider: "openai"
+    drop_params: true
+    temperature: 0.0
+    api_base: http://claude0openai.a.pinggy.link/v1
+    api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449
+
+# Instance configuration
+instances:
+  subset: "verified" # "smith"
+  split: "test" # "test"
+  # path: "/path/to/instances.json"  # Optional: direct path to instances
+  filter_spec: ""  # Filter instance IDs by regex (e.g., "astropy.*")
+  slice_spec: ""  # Slice specification (e.g., "0:10" for first 10)
+  shuffle: false  # Shuffle instances before filtering
+  instance_list: "/data/harry/mini-se-agent/unresolved_50.txt"  # Path to file with instance IDs (one per line)
+
+# Output directory (supports {timestamp} placeholder)
+output_dir: "/data/harry/mini-se-agent/trajectories/se_full_verified_{timestamp}"
+
+# Instance-level parallelism
+num_workers: 3
+
+# Trajectory processing mode:
+# - "summary": LLM-based summarization (more concise, requires operator model)
+# - "abstract": Step-by-step abstraction (thought→action→result, no extra LLM calls)
+# - "both": Both summary and abstraction stored
+trajectory_mode: "both" # "summary" or "abstract" or "both"
+
+# Stage configuration
+stages:
+  # Stage 1: Original runs (no operators)
+  original_runs: 4
+  original_mode: planning  # "planning" or "repeat"
+  
+  # Stage 2: Alternative strategy
+  alternative_enabled: true
+  # Each original trajectory gets one alternative strategy
+  
+  # Stage 3: Crossover
+  crossover_enabled: true
+  crossover_pairs: 4  # Number of random pairs to cross
+  
+  # Stage 4: Pool summary
+  summary_enabled: false
+  summary_runs: 1  # Number of summary generations
+  summary_trajectories: -1  # -1 = all trajectories, or specify number
+  summary_random_select: false  # Random select vs most recent
+  
+  # Evolve modes for operators:
+  # - "summary": Use only high-level trajectory summary
+  # - "abstract": Use only step-by-step abstracted trajectory
+  # - "both": Use both summary and abstracted trajectory
+  # Can be single string or list. If list, each trajectory generates
+  # multiple strategies (one per mode). Example: ["summary", "abstract", "both"]
+  evolve_modes: ["summary"]  # or ["summary", "abstract", "both"] for 3x strategies
+  
+  # Where to inject evolved strategy content:
+  # - "system": Append to system prompt (system_template) - more authoritative
+  # - "user": Append to user prompt (instance_template) - more contextual
+  strategy_injection: "user"
+
+# Expected trajectory count per instance (with evolve_modes: "both"):
+# - Original: 3
+# - Alternative: 3 (one per original)
+# - Crossover: 4 (from pairs)
+# - Summary: 1 (one per summary_runs)
+# - Total: 11 trajectories
+#
+# With evolve_modes: ["summary", "abstract", "both"]:
+# - Original: 3
+# - Alternative: 9 (3 original x 3 modes)
+# - Crossover: 12 (4 pairs x 3 modes)
+# - Summary: 3 (1 run x 3 modes)
+# - Total: 27 trajectories
+

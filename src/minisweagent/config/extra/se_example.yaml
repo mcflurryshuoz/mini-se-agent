@@ -1,0 +1,58 @@
+# Self-Evolve (SE) Configuration Example
+# This configuration runs multiple SWE-agent iterations with trajectory-based self-improvement
+
+# Base agent configuration (from mini-swe-agent configs)
+base_config: "extra/swebench.yaml"
+
+# Model configuration
+model:
+  model_name: "/model/DeepSeek-V3"
+  model_kwargs:
+    custom_llm_provider: "openai"
+    drop_params: true
+    temperature: 0.0
+    api_base: http://localhost:8000/v1
+    api_key: your-api-key
+
+# Instance configuration
+instances:
+  # Option 1: Use a JSON file with instance data
+  path: "/path/to/instances.json"
+  # Option 2: Use HuggingFace dataset
+  # subset: "lite"  # full, verified, lite, smith
+  # split: "dev"
+
+# Output configuration - {timestamp} will be replaced
+output_dir: "trajectories/se_run_{timestamp}"
+
+# Number of parallel workers
+num_workers: 4
+
+# Strategy: Define iteration sequence with operators
+strategy:
+  iterations:
+    # Iteration 1: Initial run without operator
+    - base_config: "extra/swebench.yaml"
+      operator: null
+    
+    # Iteration 2: Use alternative_strategy operator
+    # Generates different approach based on previous failures
+    - base_config: "extra/swebench.yaml"
+      operator: "alternative_strategy"
+    
+    # Iteration 3: Use crossover operator
+    # Combines best elements from previous two attempts
+    - base_config: "extra/swebench.yaml"
+      operator: "crossover"
+    
+    # Iteration 4: Use traj_pool_summary operator
+    # Generates risk-aware guidance from all previous attempts
+    # - base_config: "extra/swebench.yaml"
+    #   operator: "traj_pool_summary"
+
+# Available operators:
+# - null: No operator, run with base config
+# - alternative_strategy: Generate orthogonal approach from previous failure
+# - crossover: Combine two approaches into hybrid strategy (requires 2+ iterations)
+# - traj_pool_summary: Generate risk-aware guidance from all attempts
+

@@ -80,6 +80,9 @@ agent:
     - This bash block MUST contain EXACTLY ONE command (or a set of commands connected with && or ||)
     - If you include zero or multiple bash blocks, or no command at all, YOUR RESPONSE WILL FAIL
     - Do NOT try to run multiple independent commands in separate blocks in one response
+    - Do NOT include multiple THOUGHT sections in one response - only ONE THOUGHT section per response
+    - Do NOT include output format tags like `<returncode>` or `<output>` in your response - these are added by the system automatically
+    - Do NOT include the expected output of commands in your response - wait for the system to execute the command and show you the actual output
     - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
     - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
 
@@ -92,7 +95,7 @@ agent:
     ```
     </example_response>
 
-    Example of an INCORRECT response:
+    Example of an INCORRECT response (multiple commands):
     <example_response>
     THOUGHT: I need to examine the codebase and then look at a specific file. I'll run multiple commands to do this.
 
@@ -106,6 +109,31 @@ agent:
     cat file.txt
     ```
     </example_response>
+
+    Example of an INCORRECT response (including output format tags):
+    <example_response>
+    THOUGHT: Now that we have a test script, let's run it to confirm the behavior.
+
+    ```bash
+    python3 test_available.py
+    ```
+
+    <returncode>0</returncode>
+    <output>
+    Set to True, got: False
+    </output>
+
+    THOUGHT: The test confirms the issue. Let's check the code.
+
+    ```bash
+    grep -A 5 "available" base.py
+    ```
+    </example_response>
+
+    This is WRONG because:
+    - It includes output format tags (`<returncode>` and `<output>`) which are added automatically by the system
+    - It includes multiple THOUGHT sections in one response
+    - It includes multiple bash code blocks in one response
 
     If you need to run multiple commands, either:
     1. Combine them in one block using && or ||
@@ -214,7 +242,7 @@ agent:
 
 environment:
   cwd: "/testbed"
-  timeout: 60
+  timeout: 300
   env:
     PAGER: cat
     MANPAGER: cat
@@ -224,7 +252,11 @@ environment:
   environment_class: docker
 
 model:
-  model_name: "anthropic/claude-sonnet-4-5-20250929"
+  model_name: "/model/DeepSeek-V3"
+  litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
   model_kwargs:
+    custom_llm_provider: "openai"
     drop_params: true
     temperature: 0.0
+    api_base: http://claude0openai.a.pinggy.link/v1
+    api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449

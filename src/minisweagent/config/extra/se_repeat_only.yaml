@@ -1,0 +1,54 @@
+# SE Configuration - Original SWE-agent only (no evolution)
+#
+# Runs 10 parallel SWE-agent attempts without any strategy evolution.
+
+# Base agent configuration to extend
+base_config: "extra/swebench"
+
+# Model configuration for operators (not used in repeat mode, but required)
+model:
+  model_name: "/model/DeepSeek-V3"
+  litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
+  model_kwargs:
+    custom_llm_provider: "openai"
+    drop_params: true
+    temperature: 0.0
+    api_base: http://claude0openai.a.pinggy.link/v1
+    api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449
+
+# Instance configuration
+instances:
+  subset: "verified"
+  split: "test"
+  filter_spec: ""
+  slice_spec: ""
+  shuffle: false
+  instance_list: "/data/harry/mini-se-agent/unresolved_50.txt"
+
+# Output directory
+output_dir: "/data/harry/mini-se-agent/trajectories/se_repeat_only_{timestamp}"
+
+# Instance-level parallelism
+num_workers: 1
+
+# Trajectory processing mode
+trajectory_mode: "both"
+
+# Stage configuration
+stages:
+  # Stage 1: Original runs only
+  original_runs: 12
+  original_mode: repeat  # No planning, just run vanilla SWE-agent
+  
+  # Disable all evolution stages
+  alternative_enabled: false
+  crossover_enabled: false
+  crossover_pairs: 0
+  summary_enabled: false
+  summary_runs: 0
+  summary_trajectories: -1
+  summary_random_select: false
+  
+  evolve_modes: "summary"
+  strategy_injection: "system"
+

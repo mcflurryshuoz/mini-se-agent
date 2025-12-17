@@ -30,6 +30,8 @@ class LitellmModelConfig:
     """Set explicit cache control markers, for example for Anthropic models"""
     cost_tracking: Literal["default", "ignore_errors"] = os.getenv("MSWEA_COST_TRACKING", "default")
     """Cost tracking mode for this model. Can be "default" or "ignore_errors" (ignore errors/missing cost info)"""
+    skip_global_stats: bool = False
+    """Skip global cost/call statistics tracking (useful for auxiliary models like operators)"""
 
 
 class LitellmModel:
@@ -41,7 +43,7 @@ class LitellmModel:
             litellm.utils.register_model(json.loads(Path(self.config.litellm_model_registry).read_text()))
 
     @retry(
-        stop=stop_after_attempt(int(os.getenv("MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT", "10"))),
+        stop=stop_after_attempt(int(os.getenv("MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT", "20"))),
         wait=wait_exponential(multiplier=1, min=4, max=60),
         before_sleep=before_sleep_log(logger, logging.WARNING),
         retry=retry_if_not_exception_type(
@@ -69,26 +71,27 @@ class LitellmModel:
         if self.config.set_cache_control:
             messages = set_cache_control(messages, mode=self.config.set_cache_control)
         response = self._query(messages, **kwargs)
-        try:
-            cost = litellm.cost_calculator.completion_cost(response)
-            if cost <= 0.0:
-                raise ValueError(f"Cost must be > 0.0, got {cost}")
-        except Exception as e:
-            cost = 0.0
-            if self.config.cost_tracking != "ignore_errors":
-                msg = (
-                    f"Error calculating cost for model {self.config.model_name}: {e}, perhaps it's not registered? "
-                    "You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or "
-                    "globally with export MSWEA_COST_TRACKING='ignore_errors'. "
-                    "Alternatively check the 'Cost tracking' section in the documentation at "
-                    "https://klieret.short.gy/mini-local-models. "
-                    " Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!"
-                )
-                logger.critical(msg)
-                raise RuntimeError(msg) from e
-        self.n_calls += 1
-        self.cost += cost
-        GLOBAL_MODEL_STATS.add(cost)
+        if not self.config.skip_global_stats:
+            try:
+                cost = litellm.cost_calculator.completion_cost(response)
+                if cost <= 0.0:
+                    raise ValueError(f"Cost must be > 0.0, got {cost}")
+            except Exception as e:
+                cost = 0.0
+                if self.config.cost_tracking != "ignore_errors":
+                    msg = (
+                        f"Error calculating cost for model {self.config.model_name}: {e}, perhaps it's not registered? "
+                        "You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or "
+                        "globally with export MSWEA_COST_TRACKING='ignore_errors'. "
+                        "Alternatively check the 'Cost tracking' section in the documentation at "
+                        "https://klieret.short.gy/mini-local-models. "
+                        " Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!"
+                    )
+                    logger.critical(msg)
+                    raise RuntimeError(msg) from e
+            self.n_calls += 1
+            self.cost += cost
+            GLOBAL_MODEL_STATS.add(cost)
         return {
             "content": response.choices[0].message.content or "",  # type: ignore
             "extra": {

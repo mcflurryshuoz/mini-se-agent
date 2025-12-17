@@ -1,0 +1,35 @@
+# SE Test Configuration
+# 测试用 SE 多迭代配置
+
+# 基础 agent 配置 (所有迭代共用)
+base_config: "extra/swebench.yaml"
+
+# 模型配置 (仅当 base_config 没有模型时使用)
+model:
+  model_name: "/model/DeepSeek-V3"
+  model_kwargs:
+    custom_llm_provider: "openai"
+    drop_params: true
+    temperature: 0.0
+    api_base: http://claude0openai.a.pinggy.link/v1
+    api_key: msk-820c4e445264c1818d319a280f248ba0a5d81ec2dab03dce54deff1e16bcc7db
+
+# 实例配置
+instances:
+  subset: "verified"
+  split: "test"
+
+# 输出配置
+output_dir: "/data/harry/mini-se-agent/trajectories/se_test_{timestamp}"
+
+# 并发数
+num_workers: 1
+
+# 策略配置 - 只需指定 operator
+strategy:
+  iterations:
+    # 第1次迭代: 无算子
+    - operator: null
+    
+    # 第2次迭代: 使用 alternative_strategy 算子
+    - operator: "alternative_strategy"

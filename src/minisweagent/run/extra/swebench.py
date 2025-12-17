@@ -169,7 +169,12 @@ def process_instance(
 
 
 def filter_instances(
-    instances: list[dict], *, filter_spec: str, slice_spec: str = "", shuffle: bool = False
+    instances: list[dict],
+    *,
+    filter_spec: str = "",
+    slice_spec: str = "",
+    shuffle: bool = False,
+    instance_list: Path | None = None,
 ) -> list[dict]:
     """Filter and slice a list of SWEBench instances."""
     if shuffle:
@@ -177,9 +182,24 @@ def filter_instances(
         random.seed(42)
         random.shuffle(instances)
     before_filter = len(instances)
-    instances = [instance for instance in instances if re.match(filter_spec, instance["instance_id"])]
-    if (after_filter := len(instances)) != before_filter:
-        logger.info(f"Instance filter: {before_filter} -> {after_filter} instances")
+    
+    if instance_list:
+        if not instance_list.exists():
+            raise FileNotFoundError(f"Instance list file not found: {instance_list}")
+        instance_ids = {line.strip() for line in instance_list.read_text().strip().split("\n") if line.strip()}
+        logger.info(f"Loaded {len(instance_ids)} instance IDs from {instance_list}")
+        instances = [instance for instance in instances if instance["instance_id"] in instance_ids]
+        if (after_filter := len(instances)) != before_filter:
+            logger.info(f"Instance list filter: {before_filter} -> {after_filter} instances")
+            missing = instance_ids - {inst["instance_id"] for inst in instances}
+            if missing:
+                logger.warning(f"Warning: {len(missing)} instance IDs from list not found in dataset")
+    
+    if filter_spec:
+        instances = [instance for instance in instances if re.match(filter_spec, instance["instance_id"])]
+        if (after_filter := len(instances)) != before_filter:
+            logger.info(f"Instance filter: {before_filter} -> {after_filter} instances")
+    
     if slice_spec:
         values = [int(x) if x else None for x in slice_spec.split(":")]
         instances = instances[slice(*values)]
@@ -212,7 +232,7 @@ def main(
 
     dataset_path = DATASET_MAPPING.get(subset, subset)
     logger.info(f"Loading dataset {dataset_path}, split {split}...")
-    instances = list(load_dataset(dataset_path, split=split))
+    instances = list(load_dataset(dataset_path, split=split, cache_dir="/data/harry/mini-swe-agent/datasets"))
 
     instances = filter_instances(instances, filter_spec=filter_spec, slice_spec=slice_spec, shuffle=shuffle)
     if not redo_existing and (output_path / "preds.json").exists():

@@ -3,6 +3,7 @@
 import traceback
 from pathlib import Path
 
+from litellm import cache
 import typer
 import yaml
 from datasets import load_dataset
@@ -42,7 +43,7 @@ def main(
     logger.info(f"Loading dataset from {dataset_path}, split {split}...")
     instances = {
         inst["instance_id"]: inst  # type: ignore
-        for inst in load_dataset(dataset_path, split=split)
+        for inst in load_dataset(dataset_path, split=split, cache_dir="/data/harry/mini-swe-agent/datasets")
     }
     if instance_spec.isnumeric():
         instance_spec = sorted(instances.keys())[int(instance_spec)]
