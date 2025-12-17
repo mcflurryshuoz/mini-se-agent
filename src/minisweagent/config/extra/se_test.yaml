@@ -6,13 +6,13 @@ base_config: "extra/swebench.yaml"
 
 # 模型配置 (仅当 base_config 没有模型时使用)
 model:
-  model_name: "/model/DeepSeek-V3"
+  model_name: ""
   model_kwargs:
     custom_llm_provider: "openai"
     drop_params: true
     temperature: 0.0
-    api_base: http://claude0openai.a.pinggy.link/v1
-    api_key: msk-820c4e445264c1818d319a280f248ba0a5d81ec2dab03dce54deff1e16bcc7db
+    api_base: 
+    api_key: 
 
 # 实例配置
 instances:
