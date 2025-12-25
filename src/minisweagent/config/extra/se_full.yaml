@@ -9,17 +9,6 @@
 # Base agent configuration to extend
 base_config: "extra/swebench"
 
-# Model configuration for operators
-# model:
-#   model_name: "/model/DeepSeek-V3"
-#   litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
-#   model_kwargs:
-#     custom_llm_provider: "openai"
-#     drop_params: true
-#     temperature: 0.0
-#     api_base: http://claude0openai.a.pinggy.link/v1
-#     api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449
-
 model:
   model_name: "gpt-5-chat"
   litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
@@ -27,19 +16,10 @@ model:
     custom_llm_provider: "openai"
     drop_params: true
     temperature: 0.0
-    api_base: http://lqzutncbuw.a.pinggy.link/v1
-    api_key: msk-d2723e336cbd44f3d4d11dae6062b81d0be3c6d67e87ed9be24b09fa8f54ab6d
+    api_base: 
+    api_key: 
 
-# model:
-#   model_name: "volcengine-deepseek-V3"
-#   litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
-#   model_kwargs:
-#     custom_llm_provider: "openai"
-#     drop_params: true
-#     temperature: 0.0
-#     api_base: http://publicshare.a.pinggy.link/v1
-#     api_key: msk-1efb847845964a2003171441c034c6569f39784bfbf9bbd04a1965108419760d
-
+    
 # Instance configuration
 instances:
   subset: "verified" # "smith"
