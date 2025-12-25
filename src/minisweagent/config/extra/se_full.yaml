@@ -10,15 +10,35 @@
 base_config: "extra/swebench"
 
 # Model configuration for operators
+# model:
+#   model_name: "/model/DeepSeek-V3"
+#   litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
+#   model_kwargs:
+#     custom_llm_provider: "openai"
+#     drop_params: true
+#     temperature: 0.0
+#     api_base: http://claude0openai.a.pinggy.link/v1
+#     api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449
+
 model:
-  model_name: "/model/DeepSeek-V3"
+  model_name: "gpt-5-chat"
   litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
   model_kwargs:
     custom_llm_provider: "openai"
     drop_params: true
     temperature: 0.0
-    api_base: http://claude0openai.a.pinggy.link/v1
-    api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449
+    api_base: http://lqzutncbuw.a.pinggy.link/v1
+    api_key: msk-d2723e336cbd44f3d4d11dae6062b81d0be3c6d67e87ed9be24b09fa8f54ab6d
+
+# model:
+#   model_name: "volcengine-deepseek-V3"
+#   litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
+#   model_kwargs:
+#     custom_llm_provider: "openai"
+#     drop_params: true
+#     temperature: 0.0
+#     api_base: http://publicshare.a.pinggy.link/v1
+#     api_key: msk-1efb847845964a2003171441c034c6569f39784bfbf9bbd04a1965108419760d
 
 # Instance configuration
 instances:
@@ -26,7 +46,7 @@ instances:
   split: "test" # "test"
   # path: "/path/to/instances.json"  # Optional: direct path to instances
   filter_spec: ""  # Filter instance IDs by regex (e.g., "astropy.*")
-  slice_spec: ""  # Slice specification (e.g., "0:10" for first 10)
+  slice_spec: "0:30"  # Slice specification (e.g., "0:10" for first 10)
   shuffle: false  # Shuffle instances before filtering
   instance_list: "/data/harry/mini-se-agent/unresolved_50.txt"  # Path to file with instance IDs (one per line)
 
@@ -35,7 +55,6 @@ output_dir: "/data/harry/mini-se-agent/trajectories/se_full_verified_{timestamp}
 
 # Instance-level parallelism
 num_workers: 3
-
 # Trajectory processing mode:
 # - "summary": LLM-based summarization (more concise, requires operator model)
 # - "abstract": Step-by-step abstraction (thought→action→result, no extra LLM calls)
@@ -46,16 +65,31 @@ trajectory_mode: "both" # "summary" or "abstract" or "both"
 stages:
   # Stage 1: Original runs (no operators)
   original_runs: 4
-  original_mode: planning  # "planning" or "repeat"
+  original_mode: repeat  # "planning" or "repeat"
+  
+  # Stage 2 & 3: Evolution iterations (Alternative + Crossover)
+  evolution_iterations: 1  # Number of evolution rounds (each round = Alternative + Crossover)
+  evolution_order: ["alternative", "crossover"]  # Order of operations: ["alternative", "crossover"] or ["crossover", "alternative"]
   
   # Stage 2: Alternative strategy
   alternative_enabled: true
-  # Each original trajectory gets one alternative strategy
+  # Each trajectory from previous iteration gets alternative strategies
   
   # Stage 3: Crossover
   crossover_enabled: true
-  crossover_pairs: 4  # Number of random pairs to cross
-  
+  # Can be an int (same every iteration) or a list[int] (per-iteration), e.g. [4, 4, 8]
+  crossover_pairs: 8 # Number of random pairs to cross per iteration
+  crossover_topk: 5   # 每轮先选 top-k，再在 top-k 里抽 pair
+  crossover_weighted: true      # 想更偏向高质量轨迹就开；想纯随机就关
+  crossover_llm_rerank: false   # 只对 rule-topk 做 LLM rerank（成本低）
+  crossover_llm_topm: 5 # rerank 后保留 top-m 参与配对（可设为 list[int]）
+  # 轨迹选择模式: "rule" (规则评分) 或 "eval" (真实评估)
+  crossover_selection_mode: eval  # 使用真实 SWE-bench 评估选择轨迹
+  # 评估方法: "subprocess" (调用外部脚本，慢) 或 "direct" (直接 Docker 评估，快)
+  crossover_eval_method: direct  # 使用直接 Docker 评估
+  crossover_eval_timeout: 300  # 每个 patch 评估超时时间（秒）
+  crossover_eval_conda_env: swebench  # subprocess 模式用，direct 模式不需要
+
   # Stage 4: Pool summary
   summary_enabled: false
   summary_runs: 1  # Number of summary generations
@@ -68,24 +102,28 @@ stages:
   # - "both": Use both summary and abstracted trajectory
   # Can be single string or list. If list, each trajectory generates
   # multiple strategies (one per mode). Example: ["summary", "abstract", "both"]
-  evolve_modes: ["summary"]  # or ["summary", "abstract", "both"] for 3x strategies
+  evolve_modes: ["abstract"]  # or ["summary", "abstract", "both"] for 3x strategies
   
   # Where to inject evolved strategy content:
   # - "system": Append to system prompt (system_template) - more authoritative
   # - "user": Append to user prompt (instance_template) - more contextual
-  strategy_injection: "user"
+  strategy_injection: "system"
 
-# Expected trajectory count per instance (with evolve_modes: "both"):
-# - Original: 3
-# - Alternative: 3 (one per original)
-# - Crossover: 4 (from pairs)
-# - Summary: 1 (one per summary_runs)
-# - Total: 11 trajectories
+# Expected trajectory count per instance (with evolution_iterations: 2, evolve_modes: ["summary"]):
+# - Original: 4
+# - Iteration 1:
+#   - Alternative: 4 (one per original)
+#   - Crossover: 4 (from pairs)
+# - Iteration 2:
+#   - Alternative: 8 (one per iteration 1 trajectories)
+#   - Crossover: 4 (from pairs)
+# - Summary: 0 (disabled)
+# - Total: 24 trajectories
 #
-# With evolve_modes: ["summary", "abstract", "both"]:
-# - Original: 3
-# - Alternative: 9 (3 original x 3 modes)
-# - Crossover: 12 (4 pairs x 3 modes)
-# - Summary: 3 (1 run x 3 modes)
-# - Total: 27 trajectories
+# With evolution_iterations: 1, evolve_modes: "both":
+# - Original: 4
+# - Iteration 1:
+#   - Alternative: 4 (one per original)
+#   - Crossover: 4 (from pairs)
+# - Total: 12 trajectories
 

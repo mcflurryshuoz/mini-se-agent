@@ -1,0 +1,77 @@
+# SE Configuration - Crossover First
+#
+# This configuration demonstrates crossover-first execution order.
+# In each iteration: Crossover is executed first, then Alternative.
+#
+# Use case: When you want to explore combinations first, 
+# then generate alternatives based on those combinations.
+
+# Base agent configuration to extend
+base_config: "extra/swebench"
+
+# Model configuration for operators
+model:
+  model_name: "/model/DeepSeek-V3"
+  litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
+  model_kwargs:
+    custom_llm_provider: "openai"
+    drop_params: true
+    temperature: 0.0
+    api_base: http://claude0openai.a.pinggy.link/v1
+    api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449
+
+# Instance configuration
+instances:
+  subset: "verified"
+  split: "test"
+  filter_spec: ""
+  slice_spec: ""
+  shuffle: false
+  instance_list: ""
+
+# Output directory (supports {timestamp} placeholder)
+output_dir: "/data/harry/mini-se-agent/trajectories/se_crossover_first_{timestamp}"
+
+# Instance-level parallelism
+num_workers: 1
+
+# Trajectory processing mode
+trajectory_mode: "both"
+
+# Stage configuration
+stages:
+  # Stage 1: Original runs
+  original_runs: 3
+  original_mode: repeat
+  
+  # Stage 2 & 3: Evolution iterations - CROSSOVER FIRST!
+  evolution_iterations: 2
+  evolution_order: ["crossover", "alternative"]  # 🔄 Crossover first, then Alternative
+  
+  # Stage 2: Alternative strategy
+  alternative_enabled: true
+  
+  # Stage 3: Crossover
+  crossover_enabled: true
+  crossover_pairs: 3
+  crossover_random: false
+  
+  # Stage 4: Pool summary (optional)
+  summary_enabled: false
+  summary_runs: 1
+  summary_trajectories: -1
+  summary_random_select: false
+  
+  evolve_modes: "summary"
+  strategy_injection: "user"
+
+# Execution flow comparison:
+#
+# Default order ["alternative", "crossover"]:
+#   Original (3) → Iter1: Alt(3) + Cross(3) → Iter2: Alt(6) + Cross(3) → ...
+#
+# Crossover-first order ["crossover", "alternative"]:
+#   Original (3) → Iter1: Cross(3) + Alt(3) → Iter2: Cross(3) + Alt(6) → ...
+#
+# Note: The order can affect the diversity and quality of generated strategies.
+

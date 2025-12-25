@@ -41,6 +41,8 @@ stages:
   original_mode: repeat  # No planning, just run vanilla SWE-agent
   
   # Disable all evolution stages
+  evolution_iterations: 0  # No evolution iterations
+  evolution_order: ["alternative", "crossover"]  # Not used when evolution_iterations=0
   alternative_enabled: false
   crossover_enabled: false
   crossover_pairs: 0

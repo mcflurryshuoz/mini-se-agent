@@ -10,73 +10,73 @@ STRATEGY_TRANSITIONS = {
     "planning": {
         "system": """
 
-This is a solution strategy for this problem. Please follow the strategy below:
+The following is a SOLUTION STRATEGY. Use it as reference to execute and complete the CURRENT task successfully. Follow its intent and key steps, adapt details as needed to the current repository/state.
 
-<follow_strategy>
+<solution_strategy>
 {content}
-</follow_strategy>
+</solution_strategy>
 """,
         "user": """
 
-This is a solution strategy for this problem. Please follow the strategy below:
+The following is a SOLUTION STRATEGY. Use it as reference to execute and complete the CURRENT task successfully. Follow its intent and key steps, adapt details as needed to the current repository/state.
 
-<follow_strategy>
+<solution_strategy>
 {content}
-</follow_strategy>
+</solution_strategy>
 """,
     },
     "summary": {
         "system": """
 
-This is a solution strategy set based on previous attempts. Please follow the strategy below:
+The following is a SOLUTION STRATEGY. Use it as reference to execute and complete the CURRENT task successfully. Follow its intent and key steps, adapt details as needed to the current repository/state.
 
-<follow_strategy>
+<solution_strategy>
 {content}
-</follow_strategy>
+</solution_strategy>
 """,
         "user": """
 
-This is a solution strategy set based on previous attempts. Please follow the strategy below:
+The following is a SOLUTION STRATEGY. Use it as reference to execute and complete the CURRENT task successfully. Follow its intent and key steps, adapt details as needed to the current repository/state.
 
-<follow_strategy>
+<solution_strategy>
 {content}
-</follow_strategy>
+</solution_strategy>
 """,
     },
     "abstract": {
         "system": """
 
-This is a solution trajectory set based on previous attempts. Please follow the trajectory below:
+The following is a DEMONSTRATION TRAJECTORY. Use it as reference to execute and complete the CURRENT task successfully. Follow its intent and key steps, adapt details as needed to the current repository/state
 
-<follow_trajectory>
+<demonstration_trajectory>
 {content}
-</follow_trajectory>
+</demonstration_trajectory>
 """,
         "user": """
 
-This is a solution trajectory set based on previous attempts. Please follow the trajectory below:
+The following is a DEMONSTRATION TRAJECTORY. Use it as reference to execute and complete the CURRENT task successfully. Follow its intent and key steps, adapt details as needed to the current repository/state
 
-<follow_trajectory>
+<demonstration_trajectory>
 {content}
-</follow_trajectory>
+</demonstration_trajectory>
 """,
     },
     "both": {
         "system": """
 
-This is a solution strategy and corresponding trajectory set based on previous attempts. Please follow the strategy and trajectory below:
+The following contains (1) a SOLUTION STRATEGY and (2) a DEMONSTRATION TRAJECTORY. Use them as reference to execute and complete the CURRENT task successfully. Follow their intent and key steps, adapt details as needed to the current repository/state.
 
-<follow_strategy_and_trajectory>
+<solution_strategy_and_demonstration>
 {content}
-</follow_strategy_and_trajectory>
+</solution_strategy_and_demonstration>
 """,
         "user": """
 
-This is a solution strategy and corresponding trajectory set based on previous attempts. Please follow the strategy and trajectory below:
+The following contains (1) a SOLUTION STRATEGY and (2) a DEMONSTRATION TRAJECTORY. Use them as reference to execute and complete the CURRENT task successfully. Follow their intent and key steps, adapt details as needed to the current repository/state.
 
-<follow_strategy_and_trajectory>
+<solution_strategy_and_demonstration>
 {content}
-</follow_strategy_and_trajectory>
+</solution_strategy_and_demonstration>
 """,
     },
 }

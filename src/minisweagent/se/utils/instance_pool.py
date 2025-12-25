@@ -163,6 +163,25 @@ class InstancePoolManager:
         all_pairs = [(i, j) for i in traj_ids for j in traj_ids if i < j]
         return random.sample(all_pairs, min(n_pairs, len(all_pairs)))
 
+    def get_random_pairs_from_ids(self, traj_ids: list[int], n_pairs: int) -> list[tuple[int, int]]:
+        """Get random pairs from the provided trajectory IDs."""
+        unique_ids = list(dict.fromkeys(traj_ids))
+        if len(unique_ids) < 2:
+            return []
+        all_pairs = [(a, b) for i, a in enumerate(unique_ids) for b in unique_ids[i + 1 :]]
+        return random.sample(all_pairs, min(n_pairs, len(all_pairs)))
+
+    def get_random_cross_pairs_from_sets(
+        self, left_ids: list[int], right_ids: list[int], n_pairs: int
+    ) -> list[tuple[int, int]]:
+        """Get random pairs between two sets of trajectory IDs (cartesian product)."""
+        left_unique = list(dict.fromkeys(left_ids))
+        right_unique = [i for i in dict.fromkeys(right_ids) if i not in set(left_unique)]
+        if not left_unique or not right_unique:
+            return []
+        all_pairs = [(a, b) for a in left_unique for b in right_unique]
+        return random.sample(all_pairs, min(n_pairs, len(all_pairs)))
+
     def get_crossover_pairs(self, n_pairs: int, random_mode: bool = False) -> list[tuple[int, int]]:
         """Get pairs for crossover.
         
@@ -175,10 +194,10 @@ class InstancePoolManager:
         
         trajs = self.get_trajectories()
         original_ids = [t["id"] for t in trajs if t["phase"] == "original"]
-        alternative_ids = [t["id"] for t in trajs if t["phase"] == "alternative"]
+        alternative_ids = [t["id"] for t in trajs if "alternative" in t["phase"]]
         
         if not original_ids or not alternative_ids:
-            return self.get_random_pairs(n_pairs)  # Fallback to random
+            return self.get_random_pairs(n_pairs)  # Fallback to random 
         
         all_pairs = [(o, a) for o in original_ids for a in alternative_ids]
         return random.sample(all_pairs, min(n_pairs, len(all_pairs)))

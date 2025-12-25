@@ -12,7 +12,7 @@
             "program": "${file}",
             "console": "integratedTerminal",
             "args": [
-                "/data/harry/mini-se-agent/src/minisweagent/config/extra/se_full.yaml"
+                "/data/harry/mini-se-agent/src/minisweagent/config/extra/se_debug.yaml"
             ]
         }
     ]

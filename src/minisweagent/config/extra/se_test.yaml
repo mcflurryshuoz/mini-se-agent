@@ -2,11 +2,12 @@
 # 测试用 SE 多迭代配置
 
 # 基础 agent 配置 (所有迭代共用)
-base_config: "extra/swebench.yaml"
+base_config: "extra/swebench"
 
-# 模型配置 (仅当 base_config 没有模型时使用)
+# 模型配置
 model:
   model_name: "/model/DeepSeek-V3"
+  litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
   model_kwargs:
     custom_llm_provider: "openai"
     drop_params: true
@@ -18,6 +19,10 @@ model:
 instances:
   subset: "verified"
   split: "test"
+  filter_spec: ""
+  slice_spec: "0:2"  # Test with first 2 instances
+  shuffle: false
+  instance_list: ""
 
 # 输出配置
 output_dir: "/data/harry/mini-se-agent/trajectories/se_test_{timestamp}"
@@ -25,11 +30,32 @@ output_dir: "/data/harry/mini-se-agent/trajectories/se_test_{timestamp}"
 # 并发数
 num_workers: 1
 
-# 策略配置 - 只需指定 operator
-strategy:
-  iterations:
-    # 第1次迭代: 无算子
-    - operator: null
-    
-    # 第2次迭代: 使用 alternative_strategy 算子
-    - operator: "alternative_strategy"
+# Trajectory processing mode
+trajectory_mode: "both"
+
+# Stage configuration
+stages:
+  # Stage 1: Original runs
+  original_runs: 2
+  original_mode: repeat
+  
+  # Stage 2 & 3: Evolution iterations
+  evolution_iterations: 1  # Test with 1 iteration
+  evolution_order: ["alternative", "crossover"]  # Order of operations
+  
+  # Stage 2: Alternative strategy
+  alternative_enabled: true
+  
+  # Stage 3: Crossover
+  crossover_enabled: true
+  crossover_pairs: 2
+  crossover_random: false
+  
+  # Stage 4: Pool summary (disabled for testing)
+  summary_enabled: false
+  summary_runs: 0
+  summary_trajectories: -1
+  summary_random_select: false
+  
+  evolve_modes: "summary"
+  strategy_injection: "user"

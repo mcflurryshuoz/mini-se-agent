@@ -7,6 +7,7 @@ Supports three evolve modes:
 - both: Generate both strategic insights and demonstration trajectory
 """
 
+import json
 from pathlib import Path
 
 from .base import BaseOperator, TrajectoryInfo, EvolveMode
@@ -16,6 +17,13 @@ from minisweagent.utils.log import logger
 
 class CrossoverOperator(BaseOperator):
     """Operator that creates hybrid strategies from two trajectories."""
+
+    def _summary_without_different_perspective(self, summary: dict) -> dict:
+        return {
+            k: v
+            for k, v in summary.items()
+            if k not in {"component_not_touched", "different_perspective"}
+        }
 
     def get_name(self) -> str:
         return "crossover"
@@ -53,37 +61,134 @@ class CrossoverOperator(BaseOperator):
     def _get_system_prompt(self, mode: EvolveMode) -> str:
         """Get mode-specific system prompt."""
         if mode == EvolveMode.SUMMARY:
-            return """You are an expert software engineering strategy consultant specializing in synthesis and optimization. Your task is to analyze two different approaches to a software engineering problem and create a superior hybrid strategy that combines their strengths while avoiding their weaknesses.
+            return """You are an expert software engineering strategy consultant specializing in synthesis and optimization.
 
-You will be given a problem and two different approaches (T1, T2) that have been tried. Your job is to:
-1. Identify the strengths and effective elements of each approach
-2. Recognize common pitfalls or limitations shared by both approaches
-3. Synthesize a new strategy that leverages the best aspects of both while addressing their shortcomings
-4. Create an approach that is more robust and comprehensive than either individual strategy
+You will be given:
+(1) A PROBLEM statement.
+(2) Two prior APPROACH SUMMARIES (T1, T2) in JSON format. Each JSON object may contain:
+- approach_summary: high-level summary of what the solution did
+- modified_files: list of files modified
+- key_changes: key logic changes (specific, not vague)
+- strategy: the core abstract strategy used
+- specific_techniques: concrete techniques/patterns used
+- specific_files_or_functions: what was changed
+- assumptions_made: assumptions relied on
 
-CRITICAL: Your strategy should be a thoughtful synthesis, not just a simple combination. Focus on how the approaches can complement each other and cover each other's blind spots. Output ONLY the hybrid strategy itself. Do NOT include any analysis of T1/T2, preamble, or meta-commentary. Start directly with the new strategy.
+Your task:
+- Extract the strongest elements from BOTH T1 and T2 (do not just concatenate).
+- Identify shared weaknesses/risks and remove them.
+- Produce a single HYBRID STRATEGY that is more robust than either approach alone.
 
-IMPORTANT: 
-- Respond with plain text, no formatting
-- Keep response under 250 words for system prompt efficiency
-- Focus on strategic synthesis rather than technical details
-- Provide actionable guidance that builds on both approaches"""
+CRITICAL OUTPUT RULES:
+- Output ONLY the hybrid strategy itself (no analysis of T1/T2, no preamble).
+- Plain text only, under 250 words."""
 
         elif mode == EvolveMode.ABSTRACT:
-            return """You are a trajectory optimization expert. Your task is to analyze two different trajectories to a software engineering problem and create a superior hybrid trajectory that combines their strengths while avoiding their weaknesses.
-            
-You will be given a problem and two previous trajectories (T1, T2) that have been tried. Create a single, more efficient trajectory by:
-- Selecting the best steps/segments from BOTH T1 and T2
-- Freely re-ordering / interleaving them (e.g., T1's early step may appear late, T2's late step may appear early)
-- Removing redundancy
-- Adding only minimal NEW steps to bridge gaps when needed
+            return """You are a debugging trajectory designer.
 
-CRITICAL: Your strategy should be a thoughtful synthesis, not just a simple combination. Output ONLY the trajectory itself. Do NOT include any analysis of T1/T2, preamble, or meta-commentary. Start directly with "Step 1:".
+You will be given:
+(1) A PROBLEM statement.
+(2) Two prior TRAJECTORIES (T1, T2) in JSON format. Each trajectory is a JSON array of objects with:
+- step: (integer) step number
+- reasoning: (string) why the step was taken
+- action: (string) the bash command executed (or a concrete command summary)
+- observation: (string) outcome/output (including failures)
 
-Output format (respond with ONLY this, nothing else):
-Step N: [What you're doing]
-Command: [Bash command]
-Purpose: [What you'll learn]"""
+Your task:
+- Create a single, more efficient HYBRID trajectory by selecting the best steps from BOTH T1 and T2.
+- You may reorder/interleave steps, remove redundancy, and add only minimal new steps to bridge gaps.
+- Keep the trajectory aimed at enabling the next SWE-agent run to produce a successful patch.
+
+## Output Format (JSON)
+Return ONLY a raw JSON array containing objects with these keys:
+- step: (integer) The step number.
+- reasoning: (string) A summary of WHY this step was taken.
+- action: (string) A summary of WHAT was done. Keep concrete details like key filenames, patterns, and commands.
+- observation: (string) A summary of the outcome. CRITICAL: Must capture relevant output content that is most relevant to the problem description and informs the next step.
+
+## Example
+Input:
+PROBLEM:
+"ITRS->AltAz transform inaccurate for nearby objects; want direct ITRS<->Observed transforms."
+
+TRAJECTORY 1 (T1):
+[
+  {
+    "step": 1,
+    "reasoning": "Start from code structure: locate where coordinate frames live to identify the right place for adding a new direct transform module.",
+    "action": "ls astropy/coordinates/",
+    "observation": "Found builtin_frames/ which contains the concrete frame implementations and transform modules."
+  },
+  {
+    "step": 2,
+    "reasoning": "Narrow to builtin frames to confirm the relevant frame files exist (ITRS/AltAz/HADec) and to see existing observed transform modules to mirror.",
+    "action": "ls astropy/coordinates/builtin_frames/",
+    "observation": "Found itrs.py, altaz.py, hadec.py and existing *_observed_transforms.py modules."
+  },
+  {
+    "step": 3,
+    "reasoning": "Identify the transform registration pattern so a new itrs_observed_transforms module will be discovered and registered consistently.",
+    "action": "rg -n \"observed_transforms\" astropy/coordinates/builtin_frames/__init__.py && ls astropy/coordinates/builtin_frames/*observed_transforms.py",
+    "observation": "Confirmed __init__.py imports observed transform modules; identified naming/layout conventions to follow."
+  }
+]
+
+TRAJECTORY 2 (T2):
+[
+  {
+    "step": 1,
+    "reasoning": "Start from an observable signal: reproduce/validate the behavior with a targeted test selection to anchor the debugging.",
+    "action": "python -m pytest -q -k \"intermediate_transformations or itrs or altaz\" -x",
+    "observation": "Reproduced the problematic behavior and captured the first failure/trace."
+  },
+  {
+    "step": 2,
+    "reasoning": "Inspect the transform graph to confirm the current ITRS->AltAz path is indirect and identify what needs to be overridden by a direct edge.",
+    "action": "python -c \"from astropy.coordinates.baseframe import frame_transform_graph; from astropy.coordinates.builtin_frames import ITRS, AltAz; print(frame_transform_graph.get_transform(ITRS, AltAz))\"",
+    "observation": "Confirmed the route goes through intermediate frames rather than a direct ITRS<->Observed transform."
+  },
+  {
+    "step": 3,
+    "reasoning": "Find the implementation of the current ITRS time-dependent transforms to understand what the indirect path is doing and what a direct transform must avoid.",
+    "action": "rg -n \"ITRS\\b|intermediate_rotation_transforms\" astropy/coordinates/builtin_frames/intermediate_rotation_transforms.py",
+    "observation": "Located the ITRS-related transform logic in intermediate_rotation_transforms.py, highlighting the time-dependent behavior to bypass."
+  }
+]
+
+Output:
+NEW TRAJECTORY:
+[
+  {
+    "step": 1,
+    "reasoning": "Reproduce/characterize the issue first so later changes can be validated against a concrete signal.",
+    "action": "python -m pytest -q -k \"intermediate_transformations or itrs or altaz\" -x",
+    "observation": "Captured the first failing test or a clear symptom + stack trace."
+  },
+  {
+    "step": 2,
+    "reasoning": "Confirm how the transform graph currently routes ITRS->AltAz/HADec so we know what we must override with a direct transform.",
+    "action": "python -c \"from astropy.coordinates.baseframe import frame_transform_graph; from astropy.coordinates.builtin_frames import ITRS, AltAz, HADec; print(frame_transform_graph.get_transform(ITRS, AltAz)); print(frame_transform_graph.get_transform(ITRS, HADec))\"",
+    "observation": "Saw the indirect path that motivates adding a direct transform module."
+  },
+  {
+    "step": 3,
+    "reasoning": "Locate the correct registration and file layout conventions for observed transforms to ensure the new module is discovered consistently.",
+    "action": "rg -n \"observed_transforms\" astropy/coordinates/builtin_frames/__init__.py && ls astropy/coordinates/builtin_frames/*observed_transforms.py",
+    "observation": "Identified where *_observed_transforms modules are imported and the naming/layout conventions to follow."
+  },
+  {
+    "step": 4,
+    "reasoning": "Implement the direct ITRS<->AltAz/HADec transforms in a dedicated module and register it so the graph can use the new direct edges.",
+    "action": "create astropy/coordinates/builtin_frames/itrs_observed_transforms.py; update astropy/coordinates/builtin_frames/__init__.py to import it",
+    "observation": "Direct transforms added + registered; the direct path is now available to the transform graph."
+  },
+  {
+    "step": 5,
+    "reasoning": "Validate with focused tests, then run the full suite; submit only once green.",
+    "action": "python -m pytest -q -k \"intermediate_transformations or itrs or altaz\" && python -m pytest -q && echo \"submit\"",
+    "observation": "Focused tests passed; full suite passed; ready to submit."
+  }
+]"""
 
         else:  # BOTH
             return """You are an expert software engineering strategist. Your task is to analyze two different approaches with corresponding trajectories to a software engineering problem and create a superior hybrid strategy and trajectory that combines their strengths while avoiding their weaknesses.
@@ -116,7 +221,7 @@ Purpose: [What you'll learn]"""
     def _get_prompt(self, problem: str, traj1: str, traj2: str, mode: EvolveMode) -> str:
         """Get mode-specific prompt."""
         if mode == EvolveMode.SUMMARY:
-            return f"""Create an OPTIMIZED HYBRID by combining the unique strengths of these two approaches:
+            return f"""Create an OPTIMIZED HYBRID STRATEGY by synthesizing the unique strengths of these two approach summaries (JSON):
 
 PROBLEM:
 {problem}
@@ -127,13 +232,10 @@ APPROACH 1 (T1):
 APPROACH 2 (T2):
 {traj2}
 
-
-Provide a concise strategic framework that enables an AI agent to achieve better results than either approach alone.
-
-Keep response under 250 words."""
+Output ONLY the hybrid strategy (plain text, under 250 words)."""
 
         elif mode == EvolveMode.ABSTRACT:
-            return f"""Create a crossover trajectory by recombining steps/segments from T1 and T2 into a single, more efficient sequence. You may reorder and interleave steps as needed:
+            return f"""Create a HYBRID TRAJECTORY by recombining steps/segments from T1 and T2 into a single, more efficient sequence.
 
 PROBLEM:
 {problem}
@@ -144,10 +246,15 @@ TRAJECTORY 1 (T1):
 TRAJECTORY 2 (T2):
 {traj2}
 
-OUTPUT your trajectory:
-Step N: [What you're doing]
-Command: [Bash command]
-Purpose: [What you'll learn]"""
+Analyze the two JSON trajectories to identify what each emphasized and what each is missing.
+Then propose a NEW hybrid trajectory that is more efficient and aimed at enabling the next SWE-agent run to produce a successful patch.
+
+Only output your new trajectory as raw JSON.
+
+[
+  {{"step": 1, "reasoning": "...", "action": "...", "observation": "..."}},
+  {{"step": 2, "reasoning": "...", "action": "...", "observation": "..."}}
+]"""
 
         else:  # BOTH
             return f"""Generate a HYBRID STRATEGY synthesized from T1 and T2 and a corresponding DEMONSTRATION TRAJECTORY (proof-by-action) that operationalizes that hybrid.
@@ -195,8 +302,23 @@ Purpose: [What you'll learn]"""
         # Generate for each mode
         results = []
         for mode in self.evolve_modes:
-            traj1_str = self._format_traj_dict(traj1, mode)
-            traj2_str = self._format_traj_dict(traj2, mode)
+            if mode == EvolveMode.SUMMARY:
+                traj1_str = json.dumps(
+                    self._summary_without_different_perspective(traj1.get("summary", {})),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                traj2_str = json.dumps(
+                    self._summary_without_different_perspective(traj2.get("summary", {})),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            elif mode == EvolveMode.ABSTRACT:
+                traj1_str = traj1.get("abstracted_text", "")
+                traj2_str = traj2.get("abstracted_text", "")
+            else:
+                traj1_str = self._format_traj_dict(traj1, mode)
+                traj2_str = self._format_traj_dict(traj2, mode)
 
             logger.info(f"Crossover: combining trajectories {traj_id1} and {traj_id2} (mode={mode.value})")
             strategy = self._generate_crossover(problem, traj1_str, traj2_str, mode)
@@ -215,23 +337,32 @@ Purpose: [What you'll learn]"""
                     )
                 elif mode == EvolveMode.ABSTRACT:
                     strategy = (
-                        "Sequence Crossover Trajectory:\n"
-                        "(Crossover: T1 steps 1-2 → novel step → T2 steps 3-4)\n\n"
-                        "Step 1: Initial search (from T1 opening sequence)\n"
-                        "Command: grep -r 'error_keyword' --include='*.py' .\n"
-                        "Purpose: Locate relevant files (T1 step 1 - effective discovery)\n\n"
-                        "Step 2: File examination (from T1 sequence)\n"
-                        "Command: cat -n suspected_file.py | sed -n '1,50p'\n"
-                        "Purpose: Understand structure (T1 step 2 - good context building)\n\n"
-                        "Step 3: Quick reproduction (novel - filling gap in both)\n"
-                        "Command: python -c \"minimal reproduction\"\n"
-                        "Purpose: Verify before fixing (crossover point - neither had this)\n\n"
-                        "Step 4: Apply fix (from T2 resolution sequence)\n"
-                        "Command: sed -i 's/old_pattern/new_pattern/' file.py\n"
-                        "Purpose: Targeted fix (T2 step 5 - effective implementation)\n\n"
-                        "Step 5: Verify fix (from T2 ending sequence)\n"
-                        "Command: python -c \"verify fix works\"\n"
-                        "Purpose: Confirm resolution (T2 step 6 - good validation)"
+                        "[\n"
+                        "  {\n"
+                        "    \"step\": 1,\n"
+                        "    \"reasoning\": \"Reproduce the issue quickly to anchor work in a concrete failure signal\",\n"
+                        "    \"action\": \"python -m pytest -q -x\",\n"
+                        "    \"observation\": \"Captured the first failure and stack trace\"\n"
+                        "  },\n"
+                        "  {\n"
+                        "    \"step\": 2,\n"
+                        "    \"reasoning\": \"Use targeted search to identify the most relevant implementation files\",\n"
+                        "    \"action\": \"rg -n \\\"fromstring|transform\\\" -S .\",\n"
+                        "    \"observation\": \"Found candidate files/functions to inspect\"\n"
+                        "  },\n"
+                        "  {\n"
+                        "    \"step\": 3,\n"
+                        "    \"reasoning\": \"Implement the minimal high-leverage change and keep it localized\",\n"
+                        "    \"action\": \"apply patch (edit the identified function/module)\",\n"
+                        "    \"observation\": \"Patch applied\"\n"
+                        "  },\n"
+                        "  {\n"
+                        "    \"step\": 4,\n"
+                        "    \"reasoning\": \"Validate with focused + full tests and submit when green\",\n"
+                        "    \"action\": \"python -m pytest -q && echo \\\"submit\\\"\",\n"
+                        "    \"observation\": \"All tests passed; ready to submit\"\n"
+                        "  }\n"
+                        "]"
                     )
                 else:
                     strategy = (

@@ -1,0 +1,103 @@
+# SE Multi-Iteration Configuration Example
+#
+# This configuration demonstrates multi-round evolution:
+# - Stage 1: Original runs (initial attempts)
+# - Stage 2-3 (repeated N times): Alternative + Crossover evolution
+# - Stage 4: Pool summary (optional)
+#
+# Each iteration uses trajectories from the previous iteration as input
+
+# Base agent configuration to extend
+base_config: "extra/swebench"
+
+# Model configuration for operators
+model:
+  model_name: "/model/DeepSeek-V3"
+  litellm_model_registry: "/data/harry/mini-se-agent/src/minisweagent/config/extra/model_registry.json"
+  model_kwargs:
+    custom_llm_provider: "openai"
+    drop_params: true
+    temperature: 0.0
+    api_base: http://claude0openai.a.pinggy.link/v1
+    api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449
+
+# Instance configuration
+instances:
+  subset: "verified"
+  split: "test"
+  filter_spec: ""
+  slice_spec: ""
+  shuffle: false
+  instance_list: ""
+
+# Output directory (supports {timestamp} placeholder)
+output_dir: "/data/harry/mini-se-agent/trajectories/se_multi_iter_{timestamp}"
+
+# Instance-level parallelism
+num_workers: 1
+
+# Trajectory processing mode
+trajectory_mode: "both"
+
+# Stage configuration
+stages:
+  # Stage 1: Original runs (initial attempts)
+  original_runs: 3
+  original_mode: repeat  # "planning" or "repeat"
+  
+  # Stage 2 & 3: Multi-round evolution
+  # Each iteration consists of Alternative + Crossover
+  # Iteration 1: Uses original trajectories
+  # Iteration 2: Uses trajectories from iteration 1
+  # Iteration N: Uses trajectories from iteration N-1
+  evolution_iterations: 3  # Number of evolution rounds
+  evolution_order: ["alternative", "crossover"]  # Execution order: ["alternative", "crossover"] or ["crossover", "alternative"]
+  
+  # Stage 2: Alternative strategy
+  alternative_enabled: true
+  # Each trajectory from previous iteration generates alternative strategies
+  
+  # Stage 3: Crossover
+  crossover_enabled: true
+  crossover_pairs: 3  # Number of crossover pairs per iteration
+  crossover_random: false  # If True, random pairs; if False, diverse pairs
+  
+  # Stage 4: Pool summary (optional)
+  summary_enabled: false
+  summary_runs: 1
+  summary_trajectories: -1  # -1 = all trajectories
+  summary_random_select: false
+  
+  # Evolve modes for operators:
+  # - "summary": Use only high-level trajectory summary
+  # - "abstract": Use only step-by-step abstracted trajectory
+  # - "both": Use both summary and abstracted trajectory
+  # Can be single string or list for multiple strategies per trajectory
+  evolve_modes: "summary"
+  
+  # Where to inject evolved strategy content:
+  # - "system": Append to system prompt (more authoritative)
+  # - "user": Append to user prompt (more contextual)
+  strategy_injection: "user"
+
+# Expected trajectory count per instance:
+# With evolution_iterations: 3, original_runs: 3, crossover_pairs: 3, evolve_modes: "summary"
+#
+# - Original: 3 trajectories
+# - Iteration 1:
+#   - Alternative: 3 (one per original)
+#   - Crossover: 3 (from pairs)
+#   - Subtotal: 6 new trajectories
+# - Iteration 2:
+#   - Alternative: 6 (one per iteration 1 trajectory)
+#   - Crossover: 3 (from pairs)
+#   - Subtotal: 9 new trajectories
+# - Iteration 3:
+#   - Alternative: 9 (one per iteration 2 trajectory)
+#   - Crossover: 3 (from pairs)
+#   - Subtotal: 12 new trajectories
+# - Total: 3 + 6 + 9 + 12 = 30 trajectories
+#
+# Note: Each iteration can generate more trajectories than the previous one,
+# leading to exponential growth. Monitor your resources accordingly.
+

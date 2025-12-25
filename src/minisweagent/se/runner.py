@@ -10,6 +10,7 @@ Implements the full SE pipeline:
 
 import concurrent.futures
 import json
+import random
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -34,9 +35,20 @@ from minisweagent.run.utils.save import save_traj
 from minisweagent.utils.log import add_file_handler, logger
 
 from minisweagent.se.config import SEConfig, SEStageConfig
+from minisweagent.se.config import crossover_n_pairs, load_se_config
 from minisweagent.se.templates import STRATEGY_REMINDER, STRATEGY_TRANSITIONS
 from minisweagent.se.utils.instance_pool import InstancePoolManager
 from minisweagent.se.utils.trajectory_abstractor import TrajectoryAbstractor
+from minisweagent.se.utils.trajectory_scoring import (
+    TrajectoryScoringConfig,
+    select_topk_by_score,
+    weighted_sample_without_replacement,
+)
+from minisweagent.se.utils.trajectory_eval_selection import (
+    select_topk_by_eval,
+    select_topk_by_direct_eval,
+)
+from minisweagent.se.utils.trajectory_rerank import llm_rerank_trajectories
 from minisweagent.se.operators import create_operator
 
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
@@ -58,6 +70,23 @@ def get_sb_environment(config: dict, instance: dict):
         if out["returncode"] != 0:
             raise RuntimeError(f"Startup command error: {out}")
     return env
+
+
+def _get_test_command(instance: dict) -> str:
+    """Get test command for an instance."""
+    from minisweagent.se.patch_eval.test_commands import get_test_command
+    return get_test_command(
+        repo=instance.get("repo", ""),
+        version=instance.get("version", ""),
+        instance_id=instance.get("instance_id", ""),
+    )
+
+
+def _get_test_directives(instance: dict) -> list[str]:
+    """Get test directives from instance's test_patch."""
+    from minisweagent.se.patch_eval.evaluator import get_test_directives_from_patch
+    test_patch = instance.get("test_patch", "")
+    return get_test_directives_from_patch(test_patch, instance.get("repo", ""))
 
 
 def run_single_agent(
@@ -188,7 +217,7 @@ def run_stage_parallel(
     """Run multiple agents in parallel for a stage."""
     results = []
     
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, 5)) as executor: # max_workers=1 for debugging    
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, 10)) as executor: # max_workers=1 for debugging min(max_workers, 10)
         futures = {}
         for rc in run_configs:
             future = executor.submit(
@@ -220,6 +249,259 @@ def run_stage_parallel(
                 results.append({"run_id": run_id, "error": str(e)})
     
     return results
+
+
+def run_alternative_stage(
+    instance: dict,
+    instance_id: str,
+    iteration: int,
+    iteration_traj_ids: list[int],
+    all_traj_ids: list[int],
+    instance_dir: Path,
+    base_config: dict,
+    pool: InstancePoolManager,
+    abstractor: TrajectoryAbstractor,
+    operator_model,
+    stages: SEStageConfig,
+    trajectory_mode: str,
+    strategy_injection: str,
+    progress_manager: RunBatchProgressManager,
+    workspace_dir: Path,
+) -> list[int]:
+    """Run alternative strategy stage. Returns new trajectory IDs."""
+    if not stages.alternative_enabled or not iteration_traj_ids:
+        return []
+    
+    logger.info(f"{instance_id}: Iteration {iteration + 1} - Alternative Strategy")
+    progress_manager.update_instance_status(instance_id, f"Iteration {iteration + 1}: Alternative")
+    
+    # Generate alternative strategies for each trajectory from previous iteration
+    alt_strategy_ids = []
+    evolve_modes = stages.evolve_modes
+    operator = create_operator("alternative_strategy", {}, operator_model, 
+                               pool_path=pool.traj_pool_path, evolve_modes=evolve_modes)
+    
+    for traj_id in iteration_traj_ids:
+        traj = pool.get_trajectory(traj_id)
+        if not traj:
+            continue
+        
+        # Run alternative operator (may return single dict or list)
+        result = operator.process(str(workspace_dir), instance_id, traj_id) if operator else None
+        if result:
+            # Handle single or multiple results
+            results_list = result if isinstance(result, list) else [result]
+            for r in results_list:
+                if "strategy_content" in r:
+                    mode_suffix = f"_{r.get('evolve_mode', '')}" 
+                    strategy_id = pool.add_strategy(
+                        phase=f"alternative_iter{iteration + 1}",
+                        operator=f"alternative_strategy{mode_suffix}",
+                        source_traj_ids=[traj_id],
+                        content=r["strategy_content"],
+                    )
+                    alt_strategy_ids.append({"strategy_id": strategy_id, "parent_id": traj_id, "evolve_mode": r.get("evolve_mode", "")})
+    
+    # Run agents with alternative strategies
+    if alt_strategy_ids:
+        alt_configs = [
+            {
+                "run_id": len(all_traj_ids) + i + 1,
+                "strategy_id": s["strategy_id"],
+                "parent_ids": [s["parent_id"]],
+                "operator_name": f"alternative_strategy_iter{iteration + 1}_{s['evolve_mode']}",
+                "evolve_mode": s["evolve_mode"],
+            }
+            for i, s in enumerate(alt_strategy_ids)
+        ]
+        alt_results = run_stage_parallel(
+            instance, f"alternative_iter{iteration + 1}", alt_configs,
+            instance_dir, base_config, pool, abstractor, trajectory_mode,
+            strategy_injection, progress_manager, max_workers=len(alt_configs),
+        )
+        alt_traj_ids = [r["traj_id"] for r in alt_results if "traj_id" in r]
+        return alt_traj_ids
+    
+    return []
+
+
+def run_crossover_stage(
+    instance: dict,
+    instance_id: str,
+    iteration: int,
+    left_traj_ids: list[int],
+    right_traj_ids: list[int] | None,
+    all_traj_ids: list[int],
+    instance_dir: Path,
+    base_config: dict,
+    pool: InstancePoolManager,
+    abstractor: TrajectoryAbstractor,
+    operator_model,
+    stages: SEStageConfig,
+    trajectory_mode: str,
+    strategy_injection: str,
+    progress_manager: RunBatchProgressManager,
+    workspace_dir: Path,
+    eval_dataset: str = "",
+) -> list[int]:
+    """Run crossover stage. Returns new trajectory IDs."""
+    if not stages.crossover_enabled:
+        return []
+    
+    logger.info(f"{instance_id}: Iteration {iteration + 1} - Crossover")
+    progress_manager.update_instance_status(instance_id, f"Iteration {iteration + 1}: Crossover")
+    
+    n_pairs = crossover_n_pairs(stages.crossover_pairs, iteration)
+    candidate_ids = left_traj_ids + (right_traj_ids or [])
+
+    traj_files_by_id: dict[int, Path] = {}
+    for tid in set(candidate_ids):
+        traj = pool.get_trajectory(tid)
+        if traj and traj.get("traj_file"):
+            traj_files_by_id[tid] = Path(traj["traj_file"])
+
+    topk = crossover_n_pairs(stages.crossover_topk, iteration)
+    scoring_cfg = TrajectoryScoringConfig(topk=topk)
+    
+    # Select trajectories based on configured mode
+    if stages.crossover_selection_mode == "eval":
+        # Evaluation-based selection: use real SWE-bench/SWE-smith evaluation
+        logger.info(f"{instance_id}: Using evaluation-based trajectory selection (method={stages.crossover_eval_method})")
+        
+        def fallback_scorer(files, ids, k):
+            return select_topk_by_score(files, ids, topk=k, config=scoring_cfg)
+        
+        if stages.crossover_eval_method == "direct":
+            # Direct evaluation using patch_eval module (faster)
+            image_name = get_swebench_docker_image_name(instance)
+            repo = instance.get("repo", "")
+            fail_to_pass = instance.get("FAIL_TO_PASS", [])
+            pass_to_pass = instance.get("PASS_TO_PASS", [])
+            # SWE-bench stores these as JSON strings, need to parse
+            if isinstance(fail_to_pass, str):
+                fail_to_pass = json.loads(fail_to_pass)
+            if isinstance(pass_to_pass, str):
+                pass_to_pass = json.loads(pass_to_pass)
+            # Build test command from instance
+            test_command = _get_test_command(instance)
+            
+            # SWE-bench uses base_commit, SWE-smith uses instance_id as branch name
+            checkout_commit = instance.get("base_commit") or instance_id
+            
+            # Extract test directives from test_patch
+            test_directives = _get_test_directives(instance)
+            
+            top_ids, scores = select_topk_by_direct_eval(
+                instance_id=instance_id,
+                traj_files_by_id=traj_files_by_id,
+                candidate_ids=candidate_ids,
+                topk=topk,
+                image_name=image_name,
+                repo=repo,
+                fail_to_pass=fail_to_pass if isinstance(fail_to_pass, list) else [],
+                pass_to_pass=pass_to_pass if isinstance(pass_to_pass, list) else [],
+                test_command=test_command,
+                fallback_scorer=fallback_scorer,
+                timeout=stages.crossover_eval_timeout,
+                checkout_commit=checkout_commit,
+                log_dir=instance_dir / "eval_logs",
+                test_directives=test_directives,
+            )
+        else:
+            # Subprocess evaluation (slower, requires conda env)
+            top_ids, scores = select_topk_by_eval(
+                instance_id=instance_id,
+                traj_files_by_id=traj_files_by_id,
+                candidate_ids=candidate_ids,
+                topk=topk,
+                dataset=eval_dataset,
+                fallback_scorer=fallback_scorer,
+                conda_env=stages.crossover_eval_conda_env,
+                report_dir=instance_dir / "eval_logs",
+            )
+    else:
+        # Rule-based selection (default)
+        top_ids, scores = select_topk_by_score(traj_files_by_id, candidate_ids, topk=topk, config=scoring_cfg)
+    
+    if len(top_ids) < 2:
+        top_ids = [tid for tid in dict.fromkeys(candidate_ids) if tid in traj_files_by_id]
+
+    if stages.crossover_llm_rerank and operator_model and len(top_ids) > 1:
+        topm = crossover_n_pairs(stages.crossover_llm_topm, iteration)
+        problem = pool.get_problem()
+        candidates = []
+        for tid in top_ids:
+            traj = pool.get_trajectory(tid) or {}
+            candidates.append(
+                {
+                    "id": tid,
+                    "rule_score": scores.get(tid, 0.0),
+                    "abstracted_text": traj.get("abstracted_text", ""),
+                }
+            )
+        reranked = llm_rerank_trajectories(model=operator_model, problem=problem, candidates=candidates, topm=topm)
+        if reranked.ranked_ids:
+            top_ids = [tid for tid in reranked.ranked_ids if tid in set(top_ids)]
+
+    all_pairs = [(a, b) for i, a in enumerate(top_ids) for b in top_ids[i + 1 :]]
+    if not all_pairs:
+        return []
+
+    if stages.crossover_weighted:
+        weights = [max(scores.get(a, 0.0), 0.01) * max(scores.get(b, 0.0), 0.01) for a, b in all_pairs]
+        pairs = weighted_sample_without_replacement(all_pairs, weights, n_pairs, rng=random)
+    else:
+        pairs = random.sample(all_pairs, min(n_pairs, len(all_pairs)))
+    if not pairs:
+        return []
+    
+    # Generate crossover strategies
+    cross_strategy_ids = []
+    evolve_modes = stages.evolve_modes
+    operator = create_operator("crossover", {}, operator_model, 
+                               pool_path=pool.traj_pool_path, evolve_modes=evolve_modes)
+    
+    for traj_id1, traj_id2 in pairs:
+        result = operator.process(str(workspace_dir), instance_id, traj_id1, traj_id2) if operator else None
+        if result:
+            # Handle single or multiple results
+            results_list = result if isinstance(result, list) else [result]
+            for r in results_list:
+                if "strategy_content" in r:
+                    mode_suffix = f"_{r.get('evolve_mode', '')}" if len(results_list) > 1 else ""
+                    strategy_id = pool.add_strategy(
+                        phase=f"crossover_iter{iteration + 1}",
+                        operator=f"crossover{mode_suffix}",
+                        source_traj_ids=[traj_id1, traj_id2],
+                        content=r["strategy_content"],
+                    )
+                    cross_strategy_ids.append({
+                        "strategy_id": strategy_id,
+                        "parent_ids": [traj_id1, traj_id2],
+                        "evolve_mode": r.get("evolve_mode", ""),
+                    })
+    
+    # Run agents with crossover strategies
+    if cross_strategy_ids:
+        cross_configs = [
+            {
+                "run_id": len(all_traj_ids) + i + 1,
+                "strategy_id": s["strategy_id"],
+                "parent_ids": s["parent_ids"],
+                "operator_name": f"crossover_iter{iteration + 1}_{s['evolve_mode']}",
+                "evolve_mode": s["evolve_mode"],
+            }
+            for i, s in enumerate(cross_strategy_ids)
+        ]
+        cross_results = run_stage_parallel(
+            instance, f"crossover_iter{iteration + 1}", cross_configs,
+            instance_dir, base_config, pool, abstractor, trajectory_mode,
+            strategy_injection, progress_manager, max_workers=len(cross_configs),
+        )
+        cross_traj_ids = [r["traj_id"] for r in cross_results if "traj_id" in r]
+        return cross_traj_ids
+    
+    return []
 
 
 def process_instance(
@@ -304,111 +586,56 @@ def process_instance(
         original_traj_ids = [r["traj_id"] for r in original_results if "traj_id" in r]
         all_traj_ids.extend(original_traj_ids)
         
-        # ===== Stage 2: Alternative Strategy =====
-        if stages.alternative_enabled and original_traj_ids:
-            logger.info(f"{instance_id}: Stage 2 - Alternative Strategy")
-            progress_manager.update_instance_status(instance_id, "Stage 2: Alternative")
-            
-            # Generate alternative strategies for each original trajectory
-            alt_strategy_ids = []
-            evolve_modes = stages.evolve_modes
-            operator = create_operator("alternative_strategy", {}, operator_model, 
-                                       pool_path=pool.traj_pool_path, evolve_modes=evolve_modes)
-            
-            for traj_id in original_traj_ids:
-                traj = pool.get_trajectory(traj_id)
-                if not traj:
-                    continue
-                
-                # Run alternative operator (may return single dict or list)
-                result = operator.process(str(workspace_dir), instance_id, traj_id) if operator else None
-                if result:
-                    # Handle single or multiple results
-                    results_list = result if isinstance(result, list) else [result]
-                    for r in results_list:
-                        if "strategy_content" in r:
-                            mode_suffix = f"_{r.get('evolve_mode', '')}" 
-                            strategy_id = pool.add_strategy(
-                                phase="alternative",
-                                operator=f"alternative_strategy{mode_suffix}",
-                                source_traj_ids=[traj_id],
-                                content=r["strategy_content"],
-                            )
-                            alt_strategy_ids.append({"strategy_id": strategy_id, "parent_id": traj_id, "evolve_mode": r.get("evolve_mode", "")})
-            
-            # Run agents with alternative strategies
-            if alt_strategy_ids:
-                alt_configs = [
-                    {
-                        "run_id": stages.original_runs + i + 1,
-                        "strategy_id": s["strategy_id"],
-                        "parent_ids": [s["parent_id"]],
-                        "operator_name": "alternative_strategy_" + s["evolve_mode"],
-                        "evolve_mode": s["evolve_mode"],
-                    }
-                    for i, s in enumerate(alt_strategy_ids)
-                ]
-                alt_results = run_stage_parallel(
-                    instance, "alternative", alt_configs,
-                    instance_dir, base_config, pool, abstractor, trajectory_mode,
-                    strategy_injection, progress_manager, max_workers=len(alt_configs),
-                )
-                alt_traj_ids = [r["traj_id"] for r in alt_results if "traj_id" in r]
-                all_traj_ids.extend(alt_traj_ids)
+        # ===== Stage 2 & 3: Evolution Iterations (Alternative + Crossover) =====
+        iteration_traj_ids = original_traj_ids.copy()  # Start with original trajectories
         
-        # ===== Stage 3: Crossover =====
-        if stages.crossover_enabled and len(all_traj_ids) >= 2:
-            logger.info(f"{instance_id}: Stage 3 - Crossover")
-            progress_manager.update_instance_status(instance_id, "Stage 3: Crossover")
+        for iteration in range(stages.evolution_iterations):
+            logger.info(f"{instance_id}: Evolution Iteration {iteration + 1}/{stages.evolution_iterations}")
+            progress_manager.update_instance_status(instance_id, f"Iteration {iteration + 1}: Evolution")
             
-            # Get crossover pairs
-            pairs = pool.get_crossover_pairs(stages.crossover_pairs, stages.crossover_random)
+            base_ids = iteration_traj_ids
+            alt_ids: list[int] = []
+            cross_ids: list[int] = []
             
-            # Generate crossover strategies
-            cross_strategy_ids = []
-            evolve_modes = stages.evolve_modes
-            operator = create_operator("crossover", {}, operator_model, 
-                                       pool_path=pool.traj_pool_path, evolve_modes=evolve_modes)
+            # Execute stages in configured order
+            for stage_type in stages.evolution_order:
+                if stage_type == "alternative":
+                    # ===== Alternative Strategy =====
+                    new_traj_ids = run_alternative_stage(
+                        instance, instance_id, iteration, base_ids,
+                        all_traj_ids, instance_dir, base_config, pool, abstractor,
+                        operator_model, stages, trajectory_mode, strategy_injection,
+                        progress_manager, workspace_dir
+                    )
+                    if new_traj_ids:
+                        alt_ids = new_traj_ids
+                    all_traj_ids.extend(new_traj_ids)
+                
+                elif stage_type == "crossover":
+                    # ===== Crossover =====
+                    # If we already produced alternative trajectories in this iteration,
+                    # cross them with the base (previous-iteration) trajectories.
+                    right_ids = alt_ids or None
+                    left_ids = base_ids if right_ids is not None else (alt_ids or base_ids)
+                    new_traj_ids = run_crossover_stage(
+                        instance, instance_id, iteration, left_ids, right_ids, all_traj_ids,
+                        instance_dir, base_config, pool, abstractor,
+                        operator_model, stages, trajectory_mode, strategy_injection,
+                        progress_manager, workspace_dir, eval_dataset=se_config.subset,
+                    )
+                    if new_traj_ids:
+                        cross_ids = new_traj_ids
+                    all_traj_ids.extend(new_traj_ids)
             
-            for traj_id1, traj_id2 in pairs:
-                result = operator.process(str(workspace_dir), instance_id, traj_id1, traj_id2) if operator else None
-                if result:
-                    # Handle single or multiple results
-                    results_list = result if isinstance(result, list) else [result]
-                    for r in results_list:
-                        if "strategy_content" in r:
-                            mode_suffix = f"_{r.get('evolve_mode', '')}" if len(results_list) > 1 else ""
-                            strategy_id = pool.add_strategy(
-                                phase="crossover",
-                                operator=f"crossover{mode_suffix}",
-                                source_traj_ids=[traj_id1, traj_id2],
-                                content=r["strategy_content"],
-                            )
-                            cross_strategy_ids.append({
-                                "strategy_id": strategy_id,
-                                "parent_ids": [traj_id1, traj_id2],
-                                "evolve_mode": r.get("evolve_mode", ""),
-                            })
+            # Update trajectory pool for next iteration
+            # Next iteration should be based on the most recent crossover outputs if present,
+            # otherwise fall back to alternative outputs, otherwise keep the base ids.
+            iteration_traj_ids = cross_ids or alt_ids or base_ids
             
-            # Run agents with crossover strategies
-            if cross_strategy_ids:
-                cross_configs = [
-                    {
-                        "run_id": len(all_traj_ids) + i + 1,
-                        "strategy_id": s["strategy_id"],
-                        "parent_ids": s["parent_ids"],
-                        "operator_name": "crossover_" + s["evolve_mode"],
-                        "evolve_mode": s["evolve_mode"],
-                    }
-                    for i, s in enumerate(cross_strategy_ids)
-                ]
-                cross_results = run_stage_parallel(
-                    instance, "crossover", cross_configs,
-                    instance_dir, base_config, pool, abstractor, trajectory_mode,
-                    strategy_injection, progress_manager, max_workers=len(cross_configs),
-                )
-                cross_traj_ids = [r["traj_id"] for r in cross_results if "traj_id" in r]
-                all_traj_ids.extend(cross_traj_ids)
+            # Stop if no new trajectories were generated
+            if not iteration_traj_ids:
+                logger.info(f"{instance_id}: No new trajectories in iteration {iteration + 1}, stopping evolution")
+                break
         
         # ===== Stage 4: Pool Summary =====
         if stages.summary_enabled and all_traj_ids:
@@ -478,46 +705,6 @@ def process_instance(
         return {"instance_id": instance_id, "error": str(e)}
 
 
-def load_se_config(config_path: Path) -> SEConfig:
-    """Load SE configuration from YAML file."""
-    config_data = yaml.safe_load(config_path.read_text())
-    
-    stages_data = config_data.get("stages", {})
-    stages = SEStageConfig(
-        original_runs=stages_data.get("original_runs", 3),
-        original_mode=stages_data.get("original_mode", "repeat"),
-        alternative_enabled=stages_data.get("alternative_enabled", True),
-        crossover_enabled=stages_data.get("crossover_enabled", True),
-        crossover_pairs=stages_data.get("crossover_pairs", 4),
-        crossover_random=stages_data.get("crossover_random", False),
-        summary_enabled=stages_data.get("summary_enabled", True),
-        summary_runs=stages_data.get("summary_runs", 1),
-        summary_trajectories=stages_data.get("summary_trajectories", -1),
-        summary_random_select=stages_data.get("summary_random_select", False),
-        evolve_modes=stages_data.get("evolve_modes", "both"),
-        strategy_injection=stages_data.get("strategy_injection", "system"),
-    )
-    
-    instances_data = config_data.get("instances", {})
-    return SEConfig(
-        base_config=config_data.get("base_config", ""),
-        model_name=config_data.get("model", {}).get("model_name", ""),
-        model_class=config_data.get("model", {}).get("model_class"),
-        model_kwargs=config_data.get("model", {}).get("model_kwargs", {}),
-        instances_path=instances_data.get("path", ""),
-        subset=instances_data.get("subset", "lite"),
-        split=instances_data.get("split", "dev"),
-        filter_spec=instances_data.get("filter_spec", ""),
-        slice_spec=instances_data.get("slice_spec", ""),
-        shuffle=instances_data.get("shuffle", False),
-        instance_list=instances_data.get("instance_list", ""),
-        output_dir=config_data.get("output_dir", ""),
-        num_workers=config_data.get("num_workers", 1),
-        trajectory_mode=config_data.get("trajectory_mode", "summary"),
-        stages=stages,
-    )
-
-
 @app.command()
 def main(
     config_file: Path = typer.Argument(..., help="Path to SE configuration YAML file"),
@@ -531,8 +718,13 @@ def main(
     workspace_dir = Path(se_config.output_dir.replace("{timestamp}", timestamp))
     workspace_dir.mkdir(parents=True, exist_ok=True)
 
+    # Save original config file for reference
+    original_config_content = config_file.read_text()
+    (workspace_dir / "config.yaml").write_text(original_config_content)
+    
     add_file_handler(workspace_dir / "se_run.log")
     logger.info(f"SE execution started - workspace: {workspace_dir}")
+    logger.info(f"Config saved to: {workspace_dir / 'config.yaml'}")
 
     # Load base agent configuration
     base_config_path = get_config_path(se_config.base_config) if se_config.base_config else builtin_config_dir / "extra" / "swebench.yaml"
@@ -567,9 +759,72 @@ def main(
 
     logger.info(f"Loaded {len(instances)} instances")
 
-    # Print configuration
+    # Save runtime configuration info
     stages = se_config.stages
     evolve_modes_str = stages.evolve_modes if isinstance(stages.evolve_modes, str) else ", ".join(stages.evolve_modes)
+    evolution_order_str = " → ".join(stages.evolution_order)
+    
+    runtime_info = {
+        "run_metadata": {
+            "timestamp": timestamp,
+            "config_file": str(config_file.absolute()),
+            "workspace_dir": str(workspace_dir.absolute()),
+        },
+        "instances": {
+            "total_count": len(instances),
+            "instance_ids": [inst["instance_id"] for inst in instances],
+            "subset": se_config.subset,
+            "split": se_config.split,
+            "filter_spec": se_config.filter_spec,
+            "slice_spec": se_config.slice_spec,
+            "shuffle": se_config.shuffle,
+            "instance_list": se_config.instance_list,
+        },
+        "execution": {
+            "num_workers": se_config.num_workers,
+            "trajectory_mode": se_config.trajectory_mode,
+            "base_config": se_config.base_config,
+        },
+        "model": {
+            "model_name": se_config.model_name,
+            "model_class": se_config.model_class,
+            "model_kwargs": se_config.model_kwargs,
+        },
+        "stages": {
+            "original": {
+                "runs": stages.original_runs,
+                "mode": stages.original_mode,
+            },
+            "evolution": {
+                "iterations": stages.evolution_iterations,
+                "order": stages.evolution_order,
+                "order_display": evolution_order_str,
+            },
+            "alternative": {
+                "enabled": stages.alternative_enabled,
+            },
+            "crossover": {
+                "enabled": stages.crossover_enabled,
+                "pairs": stages.crossover_pairs,
+                "random": stages.crossover_random,
+                "selection_mode": stages.crossover_selection_mode,
+            },
+            "summary": {
+                "enabled": stages.summary_enabled,
+                "runs": stages.summary_runs,
+                "trajectories": stages.summary_trajectories,
+                "random_select": stages.summary_random_select,
+            },
+            "evolve_modes": stages.evolve_modes,
+            "strategy_injection": stages.strategy_injection,
+        },
+    }
+    
+    # Save runtime info as YAML
+    (workspace_dir / "run_info.yaml").write_text(yaml.dump(runtime_info, sort_keys=False, allow_unicode=True))
+    logger.info(f"Runtime info saved to: {workspace_dir / 'run_info.yaml'}")
+
+    # Print configuration
     print(f"\n{'='*60}")
     print(f"🚀 SE Configuration")
     print(f"{'='*60}")
@@ -581,8 +836,10 @@ def main(
     print(f"  Strategy injection: {stages.strategy_injection}")
     print(f"\n📋 Stage Configuration:")
     print(f"  1. Original runs: {stages.original_runs} (mode: {stages.original_mode})")
-    print(f"  2. Alternative: {'enabled' if stages.alternative_enabled else 'disabled'}")
-    print(f"  3. Crossover: {'enabled' if stages.crossover_enabled else 'disabled'} ({stages.crossover_pairs} pairs)")
+    print(f"  2-3. Evolution: {stages.evolution_iterations} iterations (order: {evolution_order_str})")
+    print(f"      - Alternative: {'enabled' if stages.alternative_enabled else 'disabled'}")
+    crossover_mode_str = f", selection={stages.crossover_selection_mode}" if stages.crossover_selection_mode == "eval" else ""
+    print(f"      - Crossover: {'enabled' if stages.crossover_enabled else 'disabled'} ({stages.crossover_pairs} pairs{crossover_mode_str})")
     print(f"  4. Summary: {'enabled' if stages.summary_enabled else 'disabled'} ({stages.summary_runs} runs, {stages.summary_trajectories} trajs)")
     print(f"{'='*60}\n")
 

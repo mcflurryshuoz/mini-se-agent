@@ -10,9 +10,37 @@ from pathlib import Path
 
 from minisweagent.utils.log import logger
 
+# Try to import tiktoken for accurate token counting
+try:
+    import tiktoken
+    TIKTOKEN_AVAILABLE = True
+    # Use cl100k_base encoding (used by GPT-4, GPT-3.5-turbo, text-embedding-ada-002)
+    _tiktoken_encoder = tiktoken.get_encoding("cl100k_base")
+except ImportError:
+    TIKTOKEN_AVAILABLE = False
+    _tiktoken_encoder = None
+    logger.warning("tiktoken not available, using approximate token counting (install with: pip install tiktoken)")
+
 
 def estimate_tokens(text: str) -> int:
-    """Estimate token count (roughly 4 chars per token for English/code)."""
+    """Count tokens using tiktoken if available, otherwise estimate.
+    
+    Args:
+        text: Text to count tokens for
+        
+    Returns:
+        Token count (accurate if tiktoken is available, estimated otherwise)
+    """
+    if not text:
+        return 0
+    
+    if TIKTOKEN_AVAILABLE and _tiktoken_encoder:
+        try:
+            return len(_tiktoken_encoder.encode(text))
+        except Exception as e:
+            logger.warning(f"tiktoken encoding failed: {e}, falling back to estimation")
+    
+    # Fallback: rough estimation (4 chars per token for English/code)
     return len(text) // 4
 
 
@@ -90,12 +118,13 @@ class TrajectoryAbstractor:
         
         return steps
 
-    def _compress_trajectory_batch(self, steps: list[dict], batch_size: int = 10) -> list[dict]:
+    def _compress_trajectory_batch(self, steps: list[dict], problem: str = "", batch_size: int = 30) -> list[dict]:
         """Compress all steps using batched LLM calls for efficiency.
         
         Args:
             steps: List of raw steps to compress
-            batch_size: Number of steps per LLM call (default 10 for balance of context and efficiency)
+            problem: Problem description for context
+            batch_size: Number of steps per LLM call (default 30 for balance of context and efficiency)
         """
         if not steps:
             return []
@@ -103,56 +132,56 @@ class TrajectoryAbstractor:
         if not self.model:
             return [self._fallback_compress_step(s) for s in steps]
         
-        system_prompt = """You are analyzing a software engineering agent's problem-solving trajectory.
-Your goal is to extract the STRATEGIC DECISION POINTS - the key choices that determined success or failure.
+        system_prompt = """You are a software engineering agent's problem-solving trajectory summarizer. You will be given a problem description and a list of steps from a software engineering agent's interaction to solve the problem.
+Your job is to condense each step into a structured JSON object.
 
-## Your Task: Extract Decision-Oriented Steps
-For each step, identify:
-- INTENT: The strategic goal (not just "run command", but WHY - what hypothesis is being tested?)
-- ACTION: The concrete command (keep file paths, patterns)
-- RESULT: What was learned or achieved that informed next steps
+## Input Format
+A JSON list of objects, where each object contains:
+- step: The step number
+- thought: The agent's reasoning for the step
+- action: The bash command executed
+- observation: The output of the command
 
-## Focus on DECISION POINTS
-Prioritize extracting these strategic moments:
+## Output Format
+Return ONLY a raw JSON array containing objects with these keys:
+- step: (integer) The step number.
+- reasoning: (string) A summary of WHY this step was taken (derived from thought)
+- action: (string) A summary of WHAT was done. Keep concrete details like key filenames, patterns, and commands
+- observation: (string) A summary of the outcome. CRITICAL: Must capture relevant output content (e.g., error messages, file contents read, specific grep matches) that is most relevant to the problem description and informs the next step.
 
-1. **Problem Localization Decisions**
-   - How did agent decide WHERE to look? (grep pattern choice, file selection)
-   - What hypotheses guided the search?
-   - Example INTENT: "Locate error source by searching for exception class name"
+## Example
+Input:
+[
+  {
+    "step": 1,
+    "thought": "First, I need to understand the current directory structure and identify the relevant files that need to be modified based on the PR description.",
+    "action": "ls -la",
+    "observation": "total 48\\ndrwxr-xr-x 8 root root 4096 Sep 10 09:22 .\\ndrwxr-xr-x 1 root root 4096 Sep 10 09:22 ..\\n-rw-r--r-- 1 root root  134 Sep 10 09:22 .coveragerc\\n-rw-r--r-- 1 root root  537 Sep 10 09:22 .gitignore\\n-rw-r--r-- 1 root root 1547 Sep 10 09:22 README.rst\\ndrwxr-xr-x 3 root root 4096 Sep 10 09:22 astropy\\n-rw-r--r-- 1 root root 2582 Sep 10 09:22 pyproject.toml\\n-rw-r--r-- 1 root root 1937 Sep 10 09:22 setup.cfg\\n-rw-r--r-- 1 root root  583 Sep 10 09:22 setup.py\\ndrwxr-xr-x 2 root root 4096 Sep 10 09:22 tox.ini"
+  },
+  {
+    "step": 2,
+    "thought": "The PR description mentions adding transformations between ITRS and observed frames (AltAz/HADec). Looking at the transformation files, the most relevant ones would be `icrs_observed_transforms.py` and `intermediate_rotation_transforms.py`. Let's examine `intermediate_rotation_transforms.py` since it handles ITRS transformations.",
+    "action": "cat astropy/coordinates/builtin_frames/intermediate_rotation_transforms.py",
+    "observation": "# Licensed under a 3-clause BSD style license - see LICENSE.rst\\n\\"\\"\\"\\nContains the transformation functions for getting to/from ITRS, TEME, GCRS, and CIRS.\\nThese are distinct from the ICRS and AltAz functions because they are just\\nrotations without aberration corrections or offsets.\\n\\"\\"\\"\\n\\nimport numpy as np\\nimport erfa\\n..."
+  }
+]
 
-2. **Hypothesis Formation**
-   - When did agent form a theory about the bug?
-   - What evidence led to this hypothesis?
-   - Example INTENT: "Verify hypothesis that None return causes TypeError in sorting"
-
-3. **Solution Strategy Choices**
-   - Direct fix vs. comprehensive refactor?
-   - Minimal change vs. defensive coding?
-   - Example INTENT: "Apply minimal fix by adding None check rather than rewriting function"
-
-4. **Verification Decisions**
-   - How did agent validate the fix?
-   - What test approach was chosen?
-   - Example INTENT: "Verify fix by running reproduction script from issue"
-
-5. **Pivots and Course Corrections**
-   - When did agent change approach after failure?
-   - What triggered the pivot?
-   - Example INTENT: "Previous grep found nothing; switching to git blame to trace history"
-
-## Result Format Guidelines
-For RESULT, capture the STRATEGIC OUTCOME:
-- Discovery: "Found function X is the likely source (line 45 throws TypeError)"
-- Confirmation: "Hypothesis confirmed - None returned when key missing"
-- Failure: "Dead end - no matches in test files, need different approach"
-- Success: "Fix applied and test passes"
-
-## Anti-patterns to AVOID
-- Generic intents: "Run grep command" → Better: "Search for error class to locate bug origin"
-- Missing context: "Modified file" → Better: "Fixed None comparison by providing default value 0"
-- Ignoring failures: Always note what was learned from failed attempts
-
-Be concise but preserve decision rationale and strategic insights."""
+Output:
+[
+  {
+    "step": 1,
+    "reasoning": "Explore directory structure to identify relevant files",
+    "action": "ls -la",
+    "observation": "Listed root directory files (astropy/, pyproject.toml, setup.cfg, etc.)"
+  },
+  {
+    "step": 2,
+    "reasoning": "Examine ITRS transformation implementation to plan changes",
+    "action": "cat astropy/coordinates/builtin_frames/intermediate_rotation_transforms.py",
+    "observation": "intermediate_rotation_transforms.py contains transformations for ITRS, TEME, GCRS, and CIRS using erfa and numpy"
+  }
+]
+"""
 
         all_compressed = []
         
@@ -160,51 +189,90 @@ Be concise but preserve decision rationale and strategic insights."""
         for batch_start in range(0, len(steps), batch_size):
             batch = steps[batch_start:batch_start + batch_size]
             
-            steps_text = ""
-            for s in batch:
-                steps_text += f"""
----STEP {s['step']}---
-THOUGHT: {s['thought_raw']}
-ACTION: {s['action']}
-RESULT: {s['result_raw']}
-"""
+            try:
+                payload = [
+                    {
+                        "step": s["step"],
+                        "thought": s.get("thought_raw", ""),
+                        "action": s.get("action", ""),
+                        "observation": s.get("result_raw", ""),
+                    }
+                    for s in batch
+                ]
+                payload_json = json.dumps(payload, ensure_ascii=False)
+            except (TypeError, ValueError) as e:
+                logger.error(f"Failed to serialize batch payload: {e}")
+                all_compressed.extend([self._fallback_compress_step(s) for s in batch])
+                continue
+            
+            problem_section = f"""PROBLEM DESCRIPTION:
+{problem}
 
-            prompt = f"""Analyze these trajectory steps and extract the strategic decision points:
-{steps_text}
+""" if problem else ""
+            
+            prompt = f"""{problem_section}Input steps (JSON):
+{payload_json}
 
-For each step, extract the decision-oriented insight:
-STEP N:
-INTENT: [Strategic goal - what hypothesis/decision is being made?]
-ACTION: [The command with key file paths/patterns]
-RESULT: [Strategic outcome - what was learned that informs next steps?]
-"""
+Output the JSON array now."""
 
             response = self._call_llm(prompt, system_prompt)
             
-            if response:
-                for s in batch:
-                    step_pattern = rf"STEP {s['step']}[:\s]*.*?INTENT:\s*(.+?)ACTION:\s*(.+?)RESULT:\s*(.+?)(?=STEP \d+|$)"
-                    match = re.search(step_pattern, response, re.DOTALL | re.IGNORECASE)
-                    
-                    if match:
-                        all_compressed.append({
-                            "step": s["step"],
-                            "intent": match.group(1).strip(),
-                            "action": match.group(2).strip(),
-                            "result": match.group(3).strip(),
-                        })
-                    else:
-                        all_compressed.append(self._fallback_compress_step(s))
-            else:
-                # Fallback for this batch if LLM fails
+            if not response:
                 all_compressed.extend([self._fallback_compress_step(s) for s in batch])
+                continue
+
+            try:
+                parsed = json.loads(response)
+            except json.JSONDecodeError:
+                fenced = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", response.strip(), re.IGNORECASE)
+                candidate = fenced.group(1).strip() if fenced else response.strip()
+                start = candidate.find("[")
+                end = candidate.rfind("]") + 1
+                if start >= 0 and end > start:
+                    try:
+                        parsed = json.loads(candidate[start:end])
+                    except json.JSONDecodeError:
+                        all_compressed.extend([self._fallback_compress_step(s) for s in batch])
+                        continue
+                else:
+                    all_compressed.extend([self._fallback_compress_step(s) for s in batch])
+                    continue
+
+            if not isinstance(parsed, list):
+                all_compressed.extend([self._fallback_compress_step(s) for s in batch])
+                continue
+
+            by_step = {
+                item.get("step"): item
+                for item in parsed
+                if isinstance(item, dict) and "step" in item
+            }
+
+            for s in batch:
+                item = by_step.get(s["step"])
+                if (
+                    isinstance(item, dict)
+                    and isinstance(item.get("reasoning"), str)
+                    and isinstance(item.get("action"), str)
+                    and isinstance(item.get("observation"), str)
+                ):
+                    all_compressed.append(
+                        {
+                            "step": s["step"],
+                            "reasoning": item["reasoning"].strip(),
+                            "action": item["action"].strip(),
+                            "observation": item["observation"].strip(),
+                        }
+                    )
+                else:
+                    all_compressed.append(self._fallback_compress_step(s))
         
         return all_compressed
 
     # ===== Fallback rule-based extraction =====
 
-    def _fallback_intent(self, step: dict) -> str:
-        """Extract intent using rules."""
+    def _fallback_reasoning(self, step: dict) -> str:
+        """Extract reasoning using rules."""
         thought = step.get("thought_raw", "").strip()
         if thought:
             return self._truncate_middle(thought, max_length=300)
@@ -349,7 +417,8 @@ RESULT: [Strategic outcome - what was learned that informs next steps?]
         
         return f"rc={rc}"
 
-    def _fallback_compress_step(self, step: dict) -> dict:
+    def _fallback_compress_step(self, step: dict, *, truncate: bool = True) -> dict:
+
         """Compress step using rules only."""
         summary = self._fallback_result(step)
         
@@ -358,40 +427,33 @@ RESULT: [Strategic outcome - what was learned that informs next steps?]
         output_match = re.search(r"<output>(.*?)</output>", content, re.DOTALL)
         raw_output = output_match.group(1).strip() if output_match else ""
         
-        if raw_output and len(raw_output) > 200:
-            truncated_raw = self._truncate_middle(raw_output, max_length=350)
-            result = f"{summary}\n---\n{truncated_raw}"
+        if raw_output:
+            if truncate and len(raw_output) > 200:
+                observation = f"{summary}\n---\n{self._truncate_middle(raw_output, max_length=350)}"
+            else:
+                observation = f"{raw_output}"
         else:
-            result = summary
+            observation = summary
         
         return {
             "step": step["step"],
-            "intent": self._fallback_intent(step),
-            "action": self._truncate_middle(step["action"], max_length=150),
-            "result": result,
+            "reasoning": self._fallback_reasoning(step) if truncate else (step.get("thought_raw", "").strip() or "Executing command"),
+            "action": self._truncate_middle(step["action"], max_length=150) if truncate else step.get("action", ""),
+            "observation": observation,
         }
 
     # ===== Main interface =====
 
     def format_compressed_trajectory(self, compressed_steps: list[dict]) -> str:
-        """Format compressed steps into readable text."""
-        if not compressed_steps:
-            return "No steps recorded"
-        
-        lines = []
-        for s in compressed_steps:
-            lines.append(f"[Step {s['step']}]")
-            lines.append(f"  INTENT: {s['intent']}")
-            lines.append(f"  ACTION: {s['action']}")
-            lines.append(f"  RESULT: {s['result']}")
-        
-        return "\n".join(lines)
+        """Format compressed steps into JSON string."""
+        return json.dumps(compressed_steps, ensure_ascii=False, indent=2)
 
-    def abstract_trajectory(self, traj_file: Path, use_llm: bool = True) -> dict:
+    def abstract_trajectory(self, traj_file: Path, problem: str = "", use_llm: bool = True) -> dict:
         """Abstract trajectory into compressed format.
         
         Args:
             traj_file: Path to .traj.json file
+            problem: Problem description for context
             use_llm: Whether to use LLM for compression (falls back to rules if False or LLM unavailable)
             
         Returns:
@@ -410,10 +472,11 @@ RESULT: [Strategic outcome - what was learned that informs next steps?]
             
             # Extract raw steps
             raw_steps = self._extract_steps_from_messages(messages)
+            logger.debug(f"Extracted {len(raw_steps)} raw steps from trajectory")
             
             # Compress steps
             if use_llm and self.model:
-                compressed_steps = self._compress_trajectory_batch(raw_steps)
+                compressed_steps = self._compress_trajectory_batch(raw_steps, problem=problem)
             else:
                 compressed_steps = [self._fallback_compress_step(s) for s in raw_steps]
             
@@ -434,7 +497,7 @@ RESULT: [Strategic outcome - what was learned that informs next steps?]
             }
             
         except Exception as e:
-            logger.error(f"Failed to abstract trajectory {traj_file}: {e}")
+            logger.error(f"Failed to abstract trajectory {traj_file}: {e}", exc_info=True)
             return {
                 "abstracted_text": "Failed to abstract trajectory",
                 "original_tokens": 0,
@@ -456,8 +519,47 @@ RESULT: [Strategic outcome - what was learned that informs next steps?]
             messages = traj_data.get("messages") or traj_data.get("history", [])
             
             raw_steps = self._extract_steps_from_messages(messages)
-            compressed_steps = [self._fallback_compress_step(s) for s in raw_steps]
-            return self.format_compressed_trajectory(compressed_steps)
+            # Important: do NOT truncate here. We only truncate once, if the final text exceeds the token budget.
+            compressed_steps = [self._fallback_compress_step(s, truncate=False) for s in raw_steps]
+            compressed_text = self.format_compressed_trajectory(compressed_steps)
+            token_limit = 81920
+            tokens = estimate_tokens(compressed_text)
+            if tokens <= token_limit or not compressed_steps:
+                return compressed_text
+
+            logger.info(
+                f"Rule-compressed trajectory is {tokens} tokens (> {token_limit}); "
+                "truncating step fields from head"
+            )
+
+            def _single_line(text: str) -> str:
+                return " ".join(text.split())
+
+            # Single truncation pass (per step) when over budget.
+            level = {"reasoning": 50, "action": 40, "observation": 80}
+            check_every = 25
+            ops = 0
+            for idx in range(len(compressed_steps)):
+                compressed_steps[idx]["reasoning"] = self._truncate_middle(
+                    compressed_steps[idx].get("reasoning", ""), max_length=level["reasoning"]
+                )
+                compressed_steps[idx]["action"] = self._truncate_middle(
+                    compressed_steps[idx].get("action", ""), max_length=level["action"]
+                )
+                compressed_steps[idx]["observation"] = self._truncate_middle(
+                    _single_line(compressed_steps[idx].get("observation", "")), max_length=level["observation"]
+                )
+                ops += 1
+                if ops % check_every == 0:
+                    compressed_text = self.format_compressed_trajectory(compressed_steps)
+                    if estimate_tokens(compressed_text) <= token_limit:
+                        return compressed_text
+
+            compressed_text = self.format_compressed_trajectory(compressed_steps)
+            if estimate_tokens(compressed_text) <= token_limit:
+                return compressed_text
+
+            return compressed_text
         except Exception as e:
             logger.error(f"Failed to compress trajectory with rules: {e}")
             return "Failed to compress trajectory"
@@ -486,53 +588,57 @@ RESULT: [Strategic outcome - what was learned that informs next steps?]
             
             patch = traj_data.get("info", {}).get("submission", "")
             
-            system_prompt = """You are an expert at analyzing software engineering problem-solving trajectories.
-Your task is to extract STRATEGIC INSIGHTS that can guide future attempts on similar problems.
+            system_prompt = """You are an AI assistant specialized in analyzing software engineering solutions. Your task is to analyze a problem, the agent's execution trajectory, and the resulting patch to provide detailed insights.
 
-## Analysis Focus
-Identify the KEY DECISION POINTS that determined success or failure:
-1. Problem localization strategy - how was the bug source identified?
-2. Hypothesis formation - what theory guided the investigation?
-3. Solution approach - what fix strategy was chosen and why?
-4. Verification method - how was correctness validated?
+You will be provided with:
+1. A problem description
+2. A trajectory containing the agent's step-by-step execution
+3. The final patch (if available)
+
+Your goal is to extract the core solution strategy and summarize the implementation details.
+
+Follow these steps:
+1. Analyze the trajectory and patch to understand the investigation process and changes made
+2. Determine the core methods and techniques used to solve the problem
+3. Identify the main files and sections that were modified
+4. Identify key assumptions and limitations in the current solution
 
 ## Output Format (JSON)
-- approach_summary: 2-3 sentences describing the core strategy (focus on WHY not just WHAT)
-- modified_files: List of files modified
-- key_changes: The essential code changes that fixed the issue (be specific about the logic change)
-- strategy: Abstract strategy type (e.g., "trace-error-to-source", "test-driven-localization", "git-history-analysis")
-- specific_techniques: Techniques that WORKED in this trajectory (e.g., "grep for exception class", "reproduce before fix")
-- commands_used: Commands that were EFFECTIVE (not all commands used)
-- reasoning_pattern: List of patterns observed:
-  * "reproduce-first": Created reproduction before investigating
-  * "error-trace-driven": Followed stack traces to source
-  * "test-driven": Used tests to guide and validate
-  * "direct-fix": Targeted change without broad exploration
-  * "hypothesis-validation": Formed and tested specific hypotheses
-  * "incremental-refinement": Small changes with repeated testing
-  * "root-cause-analysis": Traced to underlying cause, not just symptoms
-  * "git-history-guided": Used git blame/log to understand changes
-- assumptions_made: Critical assumptions that were made (which were correct? which were wrong?)
-- components_touched: Functions/classes modified
-- strategy_status: "PATCH_GENERATED" or "NO_PATCH"
+Return a JSON object with the following fields:
+- approach_summary: Summary of the main approach used in the solution
+- modified_files: List of files that were modified
+- key_changes: Description of key code changes in the patch (be specific about logic)
+- strategy: The core solution strategy at an abstract level
+- specific_techniques: Specific techniques used that constitute the current approach
+- specific_files_or_functions: Files or functions that were modified
+- assumptions_made: Assumptions made in the solution
+- component_not_touched: Components or key functions not touched but potentially relevant
+- different_perspective: A different perspective for looking at the problem
 
-## Key Insight
-Focus on TRANSFERABLE LESSONS - what would help solve similar problems?
-- What search patterns found the right files?
-- What led to the correct hypothesis?
-- What caused wasted effort that should be avoided?"""
+The following examples are provided only for reference to illustrate the expected level of detail and abstraction for each field. Your analysis should be based on your own understanding of the problem, trajectory and patch:
+approach_summary example: "Added a conditional check to handle MultiOutputClassifier by accessing classes through the estimators_ attribute"
+modified_files example: ["sklearn/model_selection/_validation.py"]
+key_changes example: "Added a condition to check if estimator has 'estimators_' attribute, then uses estimator.estimators_[i_label].classes_ instead of estimator.classes_[i_label] for MultiOutputClassifier"
+strategy example: "Component-specific exception handling" (instead of "Interface extension to provide unified attribute access")
+specific_techniques example: "Direct attribute checking with hasattr() and conditional branching"
+specific_files_or_functions example: "_fit_and_predict function in sklearn/model_selection/_validation.py"
+assumptions_made example: "Assumes that only MultiOutputClassifier needs special handling for classes_ attribute access"
+component_not_touched example: "MultiOutputClassifier class in sklearn/multioutput.py which could implement classes_ attribute directly"
+different_perspective example: "API consistency perspective: make MultiOutputClassifier conform to the same interface as other classifiers instead of modifying the validation module"
+"""
 
-            prompt = f"""Please analyze the following mini-SWE-agent trajectory and provide insights about the solution approach.
+            prompt = f"""Please analyze the following mini-SWE-agent run.
 
 PROBLEM DESCRIPTION:
 {problem}
 
-TRAJECTORY (rule-compressed):
+PATCH:
+{patch if patch else "No patch submitted."}
+
+TRAJECTORY:
 {compressed_trajectory}
 
-PATCH STATUS: {'Patch was generated' if patch else 'No patch was generated'}
-
-Please provide your analysis in the JSON format specified above. Return only valid JSON."""
+Please provide your analysis in the JSON format specified."""
 
             response = self._call_llm(prompt, system_prompt)
             
@@ -645,11 +751,15 @@ Please provide your analysis in the JSON format specified above. Return only val
                 "modified_files": modified_files,
                 "key_changes": key_changes,
                 "strategy": strategy,
-                "specific_techniques": [p for p in reasoning_patterns if p != "step_by_step"][:5] or ["automated_execution"],
-                "commands_used": commands_used,
-                "reasoning_pattern": list(set(reasoning_patterns)),
-                "assumptions_made": [],
-                "components_touched": components,
+                "specific_techniques": (
+                    [p for p in reasoning_patterns if p != "step_by_step"][0]
+                    if [p for p in reasoning_patterns if p != "step_by_step"]
+                    else "automated_execution"
+                ),
+                "specific_files_or_functions": ", ".join(components) if components else "",
+                "assumptions_made": "Assumes existing tests cover the regression" if has_test else "No explicit assumptions detected",
+                "component_not_touched": "",
+                "different_perspective": "",
                 "strategy_status": "PATCH_GENERATED" if has_patch else "NO_PATCH",
                 "is_fallback": True,
             }
@@ -665,11 +775,11 @@ Please provide your analysis in the JSON format specified above. Return only val
             "modified_files": [],
             "key_changes": [],
             "strategy": "unknown",
-            "specific_techniques": [],
-            "commands_used": [],
-            "reasoning_pattern": [],
-            "assumptions_made": [],
-            "components_touched": [],
+            "specific_techniques": "",
+            "specific_files_or_functions": "",
+            "assumptions_made": "",
+            "component_not_touched": "",
+            "different_perspective": "",
             "strategy_status": "NO_PATCH",
             "is_fallback": True,
         }
@@ -695,7 +805,7 @@ Please provide your analysis in the JSON format specified above. Return only val
         result = {}
         
         # Always do abstraction (it's the main output now)
-        abstracted = self.abstract_trajectory(traj_file, use_llm=(self.model is not None))
+        abstracted = self.abstract_trajectory(traj_file, problem=problem, use_llm=(self.model is not None))
         result["abstracted_text"] = abstracted["abstracted_text"]
         result["original_tokens"] = abstracted["original_tokens"]
         result["abstracted_tokens"] = abstracted["abstracted_tokens"]

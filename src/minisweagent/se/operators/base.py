@@ -125,9 +125,8 @@ class BaseOperator(ABC):
             parts.append(f"Strategy: {strategy}")
         
         for key, label in [("modified_files", "Modified Files"), ("key_changes", "Key Changes"),
-                           ("commands_used", "Commands Used"), ("specific_techniques", "Specific Techniques"),
-                           ("reasoning_pattern", "Reasoning Pattern"), ("assumptions_made", "Assumptions"),
-                           ("components_touched", "Components"), ("key_insight", "Key Insight")]:
+                           ("specific_techniques", "Specific Techniques"), ("specific_files_or_functions", "Specific Files/Functions"),
+                           ("assumptions_made", "Assumptions"), ("component_not_touched", "Components Not Touched")]:
             if val := summary.get(key):
                 parts.append(f"{label}: {self._format_list_value(val)}")
         
@@ -159,9 +158,8 @@ class BaseOperator(ABC):
             parts.append(f"Strategy: {strategy}")
         
         for key, label in [("modified_files", "Modified Files"), ("key_changes", "Key Changes"),
-                           ("commands_used", "Commands Used"), ("specific_techniques", "Techniques"),
-                           ("reasoning_pattern", "Reasoning"), ("assumptions_made", "Assumptions"),
-                           ("components_touched", "Components"), ("key_insight", "Key Insight")]:
+                           ("specific_techniques", "Specific Techniques"), ("specific_files_or_functions", "Specific Files/Functions"),
+                           ("assumptions_made", "Assumptions"), ("component_not_touched", "Components Not Touched")]:
             if val := summary.get(key):
                 parts.append(f"{label}: {self._format_list_value(val)}")
         
