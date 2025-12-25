@@ -258,5 +258,5 @@ model:
     custom_llm_provider: "openai"
     drop_params: true
     temperature: 0.0
-    api_base: http://lqzutncbuw.a.pinggy.link/v1
-    api_key: msk-96f8e90cc6bb561e08ac42c9628b09b804bd89720629c6288b8a311c16349449
+    api_base: 
+    api_key: 
