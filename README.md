@@ -15,8 +15,12 @@ pip install -e .
 cd ..
 git clone https://github.com/SWE-bench/SWE-smith.git
 conda create -n swesmith python=3.10
+cd SWE-bench
 pip install -e .
 
 # self-evolve运行
 sh run.sh
 ```
+
+# 参数配置
+配置文件都位于mini-se-agent/src/minisweagent/config/extra中。
