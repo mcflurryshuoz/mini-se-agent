@@ -1,7 +1,7 @@
 # 使用
 ```
 # 环境安装
-conda create -n mini-se python=3.11
+conda create -n mini-se python=3.10
 cd mini-se-agent
 pip install -e .
 
