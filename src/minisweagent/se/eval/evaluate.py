@@ -281,6 +281,23 @@ def run_swesmith_eval(
     print("-" * 60)
     
     result = subprocess.run(eval_cmd, cwd=trajectory_dir, check=False)
+    
+    # After evaluation completes, copy report to root directory
+    if result.returncode == 0:
+        report_path = trajectory_dir / "logs" / "run_evaluation" / run_id / "report.json"
+        if report_path.exists():
+            try:
+                report = json.loads(report_path.read_text())
+                output_path = trajectory_dir / f"SE-Agent.{run_id}.json"
+                output_path.write_text(json.dumps(report, indent=2))
+                print(f"\n{'=' * 60}")
+                print(f"Generated report: {output_path.name}")
+                print(f"  Total: {report['total']}")
+                print(f"  Resolved: {report['resolved']}")
+                print(f"  Unresolved: {report['unresolved']}")
+            except Exception as e:
+                print(f"\nWarning: Failed to copy report: {e}")
+    
     return result.returncode
 
 
