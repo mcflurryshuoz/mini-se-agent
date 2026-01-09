@@ -25,3 +25,20 @@ sh run.sh
 
 # 参数配置
 配置文件都位于mini-se-agent/src/minisweagent/config/extra中。
+
+# 评估
+```
+# swebench
+python -m minisweagent.se.eval.evaluate <trajs_root> \
+    --dataset princeton-nlp/SWE-bench_Verified \
+    --split test \
+    --max-workers 8 \
+    --by-index 
+
+# swesmith
+python -m minisweagent.se.eval.evaluate <trajs_root> \
+    --dataset swesmith \
+    --split train \
+    --max-workers 8 \
+    --by-index  
+```
