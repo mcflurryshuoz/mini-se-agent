@@ -3,6 +3,7 @@
 # 环境安装
 conda create -n mini-se python=3.11
 cd mini-se-agent
+pip install -r requirements.txt
 pip install -e .
 
 # 评估环境配置
