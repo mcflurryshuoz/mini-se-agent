@@ -31,6 +31,7 @@ classifiers = [
 ]
 
 dependencies = [
+    "docker",
     "pyyaml",
     "requests",
     "jinja2",
